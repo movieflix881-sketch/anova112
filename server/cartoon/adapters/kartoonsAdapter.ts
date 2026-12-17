@@ -218,20 +218,61 @@ export class KartoonsCartoonAdapter {
       }
       const payload = await this.request(stremioPath, 'stremio');
       const rawStreams: any[] = Array.isArray(payload?.streams) ? payload.streams : [];
-      const servers: CartoonServerOption[] = rawStreams.map((s: any, i: number) => {
-        const url = safeUrl(s.url);
-        if (!url) return null;
+      const subtitlePayload = await this.request(stremioPath.replace(/^stream\\//, 'subtitles/'), 'stremio')
+        .catch(() => ({ subtitles: [] }));
+      const subtitleRows: any[] = Array.isArray(subtitlePayload?.subtitles) ? subtitlePayload.subtitles : [];
+      const servers: CartoonServerOption[] = [];
+      for (let i = 0; i < rawStreams.length; i += 1) {
+        const raw = rawStreams[i];
+        const url = safeUrl(raw?.url);
+        if (!url) continue;
         const serverId = `kartoons-${i + 1}`;
-        const isHls = /\.m3u8(?:$|\?)/i.test(url), isMp4 = /\.mp4(?:$|\?)/i.test(url);
-        return {
-          serverId, name: String(s.title || s.name || `Kartoons Server ${i + 1}`), provider: 'kartoons',
+        const isHls = /\\.m3u8(?:$|\\?)/i.test(url), isMp4 = /\\.mp4(?:$|\\?)/i.test(url);
+        const audioTracks: CartoonAudioTrack[] = [];
+        if (isHls) {
+          try {
+            const playlist = await this.httpGet(url, {
+              headers: { Accept: 'application/vnd.apple.mpegurl,application/x-mpegURL,*/*', Referer: 'https://kartoons.to/', Origin: 'https://kartoons.to' },
+              responseType: 'text',
+            });
+            const playlistText = typeof playlist.data === 'string' ? playlist.data : '';
+            const mediaLines = playlistText.split(/\\r?\\n/).filter((line) => line.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/i.test(line));
+            for (const line of mediaLines) {
+              const attr = (key: string) => line.match(new RegExp(`(?:^|,)${key}="([^"]*)"`, 'i'))?.[1] || '';
+              const label = attr('NAME') || attr('LANGUAGE');
+              if (!label) continue;
+              const language = (attr('LANGUAGE') || label).toLowerCase();
+              if (audioTracks.some((track) => track.language === language)) continue;
+              audioTracks.push({
+                id: `${serverId}:audio:${normalizeCartoonSlug(label)}`,
+                language, label, isDefault: /DEFAULT=YES/i.test(line), serverId,
+              });
+            }
+          } catch {
+            // Keep playback available if optional audio metadata cannot be read.
+          }
+        }
+        const subtitles: CartoonSubtitleTrack[] = subtitleRows.map((sub: any, si: number) => {
+          const subUrl = safeUrl(sub?.url);
+          if (!subUrl) return null;
+          const lang = String(sub?.lang || '').toLowerCase();
+          const labels: Record<string, string> = { en: 'English', eng: 'English', hi: 'Hindi', hin: 'Hindi', bn: 'Bengali', ben: 'Bengali', ta: 'Tamil', tam: 'Tamil', te: 'Telugu', tel: 'Telugu', ja: 'Japanese', jpn: 'Japanese' };
+          const label = labels[lang] || lang || `Subtitle ${si + 1}`;
+          return {
+            id: `${serverId}:sub:${si}:${normalizeCartoonSlug(label)}`,
+            language: lang || label.toLowerCase(), label, url: cleanTokenUrl(subUrl),
+            format: /\\.vtt(?:$|\\?)/i.test(subUrl) ? 'vtt' : /\\.srt(?:$|\\?)/i.test(subUrl) ? 'srt' : 'unknown',
+            serverId,
+          };
+        }).filter(Boolean) as CartoonSubtitleTrack[];
+        servers.push({
+          serverId, name: String(raw.title || raw.name || `Kartoons Server ${i + 1}`), provider: 'kartoons',
           playbackType: isHls ? 'hls' : isMp4 ? 'mp4' : 'iframe',
           embedUrl: isHls || isMp4 ? null : cleanTokenUrl(url),
           streamUrl: isHls || isMp4 ? cleanTokenUrl(url) : null, quality: null,
-          audioTracks: [] as CartoonAudioTrack[], subtitles: [] as CartoonSubtitleTrack[],
-          exactMatchVerified: true, resolvedAt: checkedAt,
-        } as CartoonServerOption;
-      }).filter(Boolean) as CartoonServerOption[];
+          audioTracks, subtitles, exactMatchVerified: true, resolvedAt: checkedAt,
+        });
+      }
       return {
         available: servers.length > 0, provider: 'kartoons', contentType, titleId: id,
         season: params.season, episode: params.episode, exactIdentityKey, servers,
