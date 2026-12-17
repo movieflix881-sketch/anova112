@@ -89,7 +89,7 @@ export class KartoonsCartoonAdapter {
 
   async listPublicCatalog(expectedType: CartoonContentType, page = 1) {
     const route = expectedType === 'movie' ? 'catalog/movie' : 'catalog/show';
-    const payload = await this.request(`${route}?catalog=popular&page=${page}&limit=20`);
+    const payload = await this.request(`${route}?page=${page}&limit=20`);
     if (!payload?.success) throw new Error(payload?.message || payload?.error || 'Kartoons catalogue request failed.');
     const rawList: any[] = Array.isArray(payload.data) ? payload.data : [];
     const items: CartoonItem[] = [];
