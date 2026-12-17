@@ -110,6 +110,7 @@ export interface CartoonPublicStatus {
   workerConfigured: boolean;
   kartoonsBaseConfigured: boolean;
   kartoonsStreamsPermitted: boolean;
+  bingeApiEnabled: boolean;
   allowlistCounts: {
     series: number;
     movies: number;
