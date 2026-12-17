@@ -30,8 +30,6 @@ test('Anime series and anime films are strictly excluded from Cartoon Series and
     { title: 'Demon Slayer: Kimetsu no Yaiba Infinity Castle', declaredType: 'movie', genres: ['Action', 'Animation', 'Anime Movies'] },
     { title: 'Attack on Titan', declaredType: 'series', originCountry: 'JP' },
     { title: 'Jujutsu Kaisen', declaredType: 'series', studio: 'MAPPA' },
-    { title: 'Doraemon', declaredType: 'series', originCountry: 'JP' },
-    { title: 'Crayon Shin-chan', declaredType: 'series' },
     { title: 'Spirited Away', declaredType: 'movie', studio: 'Studio Ghibli' },
     { title: 'Your Name', declaredType: 'movie', originCountry: 'JP' },
     { title: 'Solo Leveling', declaredType: 'series', genres: ['Action', 'Shounen'] },
@@ -61,7 +59,7 @@ test('Unknown or ambiguous animated titles are excluded conservatively (fail-clo
 
 test('Cartoon Series and Cartoon Movies stay strictly separated', () => {
   // Series admitted only in series, rejected in movies
-  for (const title of ['Ben 10', 'Gravity Falls', 'SpongeBob SquarePants', 'Avatar: The Last Airbender', 'Tom and Jerry']) {
+  for (const title of ['Ben 10', 'Gravity Falls', 'SpongeBob SquarePants', 'Avatar: The Last Airbender', 'Tom and Jerry', 'Doraemon', 'Crayon Shin-chan', 'Pokémon', 'Digimon Adventure', 'Beyblade', 'Hamtaro']) {
     assert.equal(isStrictlyCartoonSeries({ title, declaredType: 'series' }), true, `Expected ${title} admitted as Cartoon Series`);
     const movieAttempt = classifyCartoonCandidate({ title, expectedType: 'movie', declaredType: 'movie' });
     assert.equal(movieAttempt.admitted, false, `Expected ${title} excluded from Cartoon Movies`);
