@@ -268,7 +268,9 @@ export function CartoonWatchPage({ contentType }: CartoonWatchPageProps) {
                 <Volume2 size={14} className="text-[#00d2ff]" />
                 <span>Audio Tracks (Current Server)</span>
               </div>
-              {tracksRefreshing ? (
+              {activeServer?.provider === 'bingeapi' ? (
+                <p className="text-xs text-zinc-400">Audio selection is managed inside the BingeAPI player.</p>
+              ) : tracksRefreshing ? (
                 <div className="flex items-center gap-2 text-xs text-zinc-400">
                   <Loader2 size={13} className="animate-spin text-[#00d2ff]" />
                   <span>Refreshing tracks for {activeServer?.name}...</span>
@@ -303,7 +305,9 @@ export function CartoonWatchPage({ contentType }: CartoonWatchPageProps) {
                 <Captions size={14} className="text-[#00d2ff]" />
                 <span>Subtitles (Current Server)</span>
               </div>
-              {tracksRefreshing ? (
+              {activeServer?.provider === 'bingeapi' ? (
+                <p className="text-xs text-zinc-400">Subtitles are managed inside the BingeAPI player.</p>
+              ) : tracksRefreshing ? (
                 <div className="flex items-center gap-2 text-xs text-zinc-400">
                   <Loader2 size={13} className="animate-spin text-[#00d2ff]" />
                   <span>Refreshing subtitles...</span>
