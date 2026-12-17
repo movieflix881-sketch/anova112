@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { classifyCartoonCandidate } from '../classifier.ts';
 import type { CartoonContentType, CartoonServerOption, CartoonStreamResult } from '../types.ts';
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
@@ -60,10 +61,19 @@ export class BingeApiCartoonAdapter {
       ? (Array.isArray(detail?.origin_country) ? detail.origin_country : [])
       : (Array.isArray(detail?.production_countries) ? detail.production_countries.map((c: any) => c?.iso_3166_1) : []);
     const genres: number[] = Array.isArray(detail?.genres) ? detail.genres.map((g: any) => Number(g.id)) : [];
+    const genreNames: string[] = Array.isArray(detail?.genres) ? detail.genres.map((g: any) => String(g.name || '')).filter(Boolean) : [];
+    const studios: string[] = Array.isArray(detail?.production_companies) ? detail.production_companies.map((c: any) => String(c?.name || '')).filter(Boolean) : [];
+    const networks: string[] = Array.isArray(detail?.networks) ? detail.networks.map((n: any) => String(n?.name || '')).filter(Boolean) : [];
     const detailTitle = type === 'series' ? detail?.name : detail?.title;
     const detailDate = type === 'series' ? detail?.first_air_date : detail?.release_date;
     if (titleKey(detailTitle) !== titleKey(query) || String(detailDate || '').slice(0, 4) !== year) return null;
     if (!genres.includes(16) || countries.includes('JP')) return null;
+    const classification = classifyCartoonCandidate({
+      id: String(id), slug: query, title: String(detailTitle || query), expectedType: type, declaredType: type,
+      genres: genreNames, studio: studios[0] || null, network: networks[0] || null,
+      originCountry: countries, overview: String(detail?.overview || ''),
+    });
+    if (!classification.admitted || classification.contentType !== type) return null;
     return id;
   }
 
@@ -89,7 +99,7 @@ export class BingeApiCartoonAdapter {
       const episodeExists = Array.isArray(seasonData?.episodes) &&
         seasonData.episodes.some((entry: any) => Number(entry?.episode_number) === episode);
       if (!episodeExists) return this.unavailable(id, 'series', exactIdentityKey, season, episode, 'TMDB does not confirm this exact season and episode.');
-      const embedUrl = `https://bingeapi.st/embed/tv/${tmdbId}/${season}/${episode}?theme=dark&autoplay=0&episodes=0&next=0`;
+      const embedUrl = `https://bingeapi.st/embed/tv/${tmdbId}/${season}/${episode}?theme=dark&autoplay=0&episodes=0&next=0&autonext=0`;
       return this.availableResult(id, 'series', exactIdentityKey, embedUrl, season, episode);
     } catch (error: any) {
       return this.unavailable(id, 'series', exactIdentityKey, season, episode, error?.message || 'BingeAPI identity resolution failed.');
