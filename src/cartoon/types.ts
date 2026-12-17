@@ -1,5 +1,5 @@
 export type CartoonContentType = 'series' | 'movie';
-export type CartoonProviderId = 'expert_chainsaw' | 'kartoons';
+export type CartoonProviderId = 'expert_chainsaw' | 'kartoons' | 'bingeapi';
 
 export interface CartoonAudioTrack {
   id: string;
@@ -122,6 +122,7 @@ export interface CartoonAdminConfigPayload {
     activeProvider: CartoonProviderId;
     workerApiUrl: string;
     kartoonsBaseUrl: string;
+    bingeApiEnabled: boolean;
     updatedAt: number | null;
     updatedBy: string | null;
   };
