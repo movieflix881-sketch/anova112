@@ -16,6 +16,7 @@ import {
 } from '../server/cartoon/configStore.ts';
 import { ExpertChainsawCartoonAdapter } from '../server/cartoon/adapters/expertChainsawAdapter.ts';
 import { KartoonsCartoonAdapter } from '../server/cartoon/adapters/kartoonsAdapter.ts';
+import { BingeApiCartoonAdapter } from '../server/cartoon/adapters/bingeApiAdapter.ts';
 import { cartoonService, selectTracksForServer } from '../server/cartoon/service.ts';
 import cartoonRouter from '../server/cartoon/routes.ts';
 import type { CartoonStreamResult } from '../server/cartoon/types.ts';
@@ -274,10 +275,62 @@ test('Kartoons missing token, unauthorized shared token, and 401/403 protected s
   }
 });
 
+test('BingeAPI fallback requires exact TMDB identity, animation genre, non-Japanese origin, and exact episode', async () => {
+  const adapter = new BingeApiCartoonAdapter({
+    apiKey: 'test-key',
+    httpGet: async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/3/search/tv') {
+        return { status: 200, data: { results: [{ id: 123, name: 'Ben 10', first_air_date: '2005-12-27' }] } };
+      }
+      if (parsed.pathname === '/3/tv/123') {
+        return { status: 200, data: { id: 123, name: 'Ben 10', first_air_date: '2005-12-27', origin_country: ['US'], genres: [{ id: 16 }] } };
+      }
+      if (parsed.pathname === '/3/tv/123/season/2') {
+        return { status: 200, data: { episodes: [{ episode_number: 3 }] } };
+      }
+      return { status: 404, data: {} };
+    },
+  });
+
+  const valid = await adapter.getSeriesStreams('ben-10', 'Ben 10', '2005', 2, 3);
+  assert.equal(valid.available, true);
+  assert.equal(valid.provider, 'bingeapi');
+  assert.equal(valid.servers.length, 1);
+  assert.equal(valid.servers[0].playbackType, 'iframe');
+  assert.equal(valid.servers[0].audioTracks.length, 0);
+  assert.match(valid.servers[0].embedUrl || '', /\\/embed\\/tv\\/123\\/2\\/3/);
+
+  const wrongEpisode = await adapter.getSeriesStreams('ben-10', 'Ben 10', '2005', 2, 4);
+  assert.equal(wrongEpisode.available, false);
+  assert.equal(wrongEpisode.servers.length, 0);
+});
+
+test('BingeAPI fallback rejects Japanese-origin anime even when TMDB marks it as animation', async () => {
+  const adapter = new BingeApiCartoonAdapter({
+    apiKey: 'test-key',
+    httpGet: async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/3/search/movie') {
+        return { status: 200, data: { results: [{ id: 456, title: 'Anime Feature', release_date: '2020-01-01' }] } };
+      }
+      if (parsed.pathname === '/3/movie/456') {
+        return { status: 200, data: { id: 456, title: 'Anime Feature', release_date: '2020-01-01', production_countries: [{ iso_3166_1: 'JP' }], genres: [{ id: 16 }] } };
+      }
+      return { status: 404, data: {} };
+    },
+  });
+
+  const result = await adapter.getMovieStreams('anime-feature', 'Anime Feature', '2020');
+  assert.equal(result.available, false);
+  assert.equal(result.servers.length, 0);
+});
+
 test('Cartoon provider defaults OFF, blocks SSRF URLs in admin config, and protects /api/cartoon/admin/* routes', async () => {
   resetCartoonConfigCache();
   const initialConfig = getCartoonConfig();
   assert.equal(initialConfig.enabled, false, 'Cartoon provider must default to OFF');
+  assert.equal(initialConfig.bingeApiEnabled, false, 'BingeAPI fallback must default to OFF');
 
   const disabledSeries = await cartoonService.listSeries(1);
   assert.equal(disabledSeries.providerDisabled, true);
