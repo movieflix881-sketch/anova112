@@ -440,24 +440,19 @@ export class CartoonService {
             checkedAt: Date.now(),
           };
         }
-        return adapter.getSeriesStreams(id, season, episode, {
+        const primary = await adapter.getSeriesStreams(id, season, episode, {
           title: detail.title,
           languages: detail.languages,
         });
+        return this.useBingeFallback(primary, detail.title, detail.year);
       } catch (err: any) {
-        return {
-          available: false,
-          provider: 'expert_chainsaw',
-          contentType: 'series',
-          titleId: id,
-          season,
-          episode,
-          exactIdentityKey: `${id}:s${season}:e${episode}`,
-          servers: [],
+        const unavailable: CartoonStreamResult = {
+          available: false, provider: 'expert_chainsaw', contentType: 'series', titleId: id,
+          season, episode, exactIdentityKey: `${id}:s${season}:e${episode}`, servers: [],
           reasonCode: 'UPSTREAM_UNAVAILABLE',
-          message: err?.message || 'Unable to verify Cartoon Series with upstream provider.',
-          checkedAt: Date.now(),
+          message: err?.message || 'Unable to verify Cartoon Series with upstream provider.', checkedAt: Date.now(),
         };
+        return this.useBingeFallback(unavailable, fallbackTitle, fallbackYear);
       }
     }
 
