@@ -105,6 +105,22 @@ function containsWholePhrase(haystackNorm: string, phraseNorm: string): boolean 
 }
 
 function hasAnimeSignal(input: CartoonClassificationInput): string | null {
+  // These Japanese-origin, family/kids-oriented franchises are intentionally
+  // treated as cartoon-style titles in Novaverse's Cartoon catalogue.
+  // The exception is exact-title/slug only; it does not admit general anime.
+  const cartoonStyleJapanese = new Set([
+    'doraemon', 'doraemon 1979', 'doraemon 2005',
+    'crayon shin chan', 'shin chan', 'shinchan',
+    'pokemon', 'pokemon the series', 'pokemon journeys',
+    'digimon', 'digimon adventure', 'digimon adventure 2020',
+    'beyblade', 'beyblade burst', 'beyblade metal fusion', 'beyblade x',
+    'hamtaro', 'tottoko hamutaro',
+  ]);
+  const exactTitle = normalizeCartoonText(input.title);
+  const exactSlug = normalizeCartoonText(input.slug || input.id || '');
+  if (cartoonStyleJapanese.has(exactTitle) || cartoonStyleJapanese.has(exactSlug)) {
+    return null;
+  }
   const titleRaw = String(input.title || '');
   const slugRaw = String(input.slug || input.id || '');
   const overviewRaw = String(input.overview || '');
