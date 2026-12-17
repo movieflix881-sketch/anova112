@@ -90,3 +90,12 @@ Configure these strictly in your backend environment (never in frontend code):
    - Deploy `expert-chainsaw` to Cloudflare Workers (`npx wrangler deploy`) if you haven't already, then sign in as Super Admin -> **Admin Panel -> Cartoon Provider**, enter the Worker URL, run **Test Active Provider**, and toggle **Enabled (ON)**.
    - Note that upstream `animesalt.ac` HTML changes or blocks may affect the `expert-chainsaw` Worker; verify each endpoint after deploying the Worker.
    - Expand `server/cartoon/allowlist.ts` conservatively whenever you wish to admit additional verified non-anime Cartoon Series or Cartoon Movies.
+
+
+## BingeAPI Cartoon fallback handoff (Dec 17, 2026)
+
+Branch: `novaverse/cartoon-bingeapi-integration`
+
+BingeAPI is integrated as a secondary iframe playback fallback only. Existing Cartoon catalogue/detail sources remain canonical. The fallback requires the Super Admin `bingeApiEnabled` toggle and backend `TMDB_API_KEY`; it is OFF by default. It matches exact title and year, requires TMDB Animation genre and excludes Japanese-origin records, then verifies TV season/episode identity. It creates only a single BingeAPI iframe server option. Server switching, subtitle search and player controls are managed inside the provider iframe; no fake server/audio/subtitle data is emitted.
+
+Before production: confirm provider's embed usage terms are suitable for Novaverse, verify the provider endpoint in a browser, set `TMDB_API_KEY`, run `npm run lint`, `npm test`, and `npm run build`, then review the branch diff to ensure Anime and Movie Scraper areas remain unchanged. BingeAPI playback itself has not been live-tested by this integration commit.
