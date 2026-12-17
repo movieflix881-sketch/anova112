@@ -227,7 +227,7 @@ export class KartoonsCartoonAdapter {
         const url = safeUrl(raw?.url);
         if (!url) continue;
         const serverId = `kartoons-${i + 1}`;
-        const isHls = /\\.m3u8(?:$|\\?)/i.test(url), isMp4 = /\\.mp4(?:$|\\?)/i.test(url);
+        const isHls = /\.m3u8(?:$|\\?)/i.test(url), isMp4 = /\.mp4(?:$|\\?)/i.test(url);
         const audioTracks: CartoonAudioTrack[] = [];
         if (isHls) {
           try {
@@ -236,7 +236,7 @@ export class KartoonsCartoonAdapter {
               responseType: 'text',
             });
             const playlistText = typeof playlist.data === 'string' ? playlist.data : '';
-            const mediaLines = playlistText.split(/\\r?\\n/).filter((line) => line.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/i.test(line));
+            const mediaLines = playlistText.split(/\r?\n/).filter((line) => line.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/i.test(line));
             for (const line of mediaLines) {
               const attr = (key: string) => line.match(new RegExp(`(?:^|,)${key}="([^"]*)"`, 'i'))?.[1] || '';
               const label = attr('NAME') || attr('LANGUAGE');
@@ -261,7 +261,7 @@ export class KartoonsCartoonAdapter {
           return {
             id: `${serverId}:sub:${si}:${normalizeCartoonSlug(label)}`,
             language: lang || label.toLowerCase(), label, url: cleanTokenUrl(subUrl),
-            format: /\\.vtt(?:$|\\?)/i.test(subUrl) ? 'vtt' : /\\.srt(?:$|\\?)/i.test(subUrl) ? 'srt' : 'unknown',
+            format: /\.vtt(?:$|\\?)/i.test(subUrl) ? 'vtt' : /\.srt(?:$|\\?)/i.test(subUrl) ? 'srt' : 'unknown',
             serverId,
           };
         }).filter(Boolean) as CartoonSubtitleTrack[];
