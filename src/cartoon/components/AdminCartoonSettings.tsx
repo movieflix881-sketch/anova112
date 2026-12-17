@@ -31,6 +31,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
   const [activeProvider, setActiveProvider] = useState<CartoonProviderId>('expert_chainsaw');
   const [workerApiUrl, setWorkerApiUrl] = useState('');
   const [kartoonsBaseUrl, setKartoonsBaseUrl] = useState('');
+  const [bingeApiEnabled, setBingeApiEnabled] = useState(false);
   const [healthResult, setHealthResult] = useState<{
     provider: CartoonProviderId;
     ok: boolean;
@@ -55,6 +56,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
       setActiveProvider(res.data.config.activeProvider);
       setWorkerApiUrl(res.data.config.workerApiUrl || '');
       setKartoonsBaseUrl(res.data.config.kartoonsBaseUrl || '');
+      setBingeApiEnabled(Boolean(res.data.config.bingeApiEnabled));
     }
     setLoading(false);
   }, []);
@@ -75,6 +77,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
       activeProvider,
       workerApiUrl: workerApiUrl.trim(),
       kartoonsBaseUrl: kartoonsBaseUrl.trim(),
+      bingeApiEnabled,
     });
     setSaving(false);
 
@@ -88,6 +91,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
     setActiveProvider(res.data.config.activeProvider);
     setWorkerApiUrl(res.data.config.workerApiUrl || '');
     setKartoonsBaseUrl(res.data.config.kartoonsBaseUrl || '');
+    setBingeApiEnabled(Boolean(res.data.config.bingeApiEnabled));
     toast.success('Cartoon provider settings saved.');
   };
 
@@ -240,6 +244,15 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
                 placeholder="https://api.kartoons.me"
                 className="w-full rounded-xl border border-white/10 bg-black/40 px-4 py-2.5 text-sm text-white placeholder:text-gray-600 focus:border-primary focus:outline-none"
               />
+            </div>
+
+            {/* Optional BingeAPI iframe fallback */}
+            <div className="rounded-xl border border-white/10 bg-black/30 p-4 space-y-2">
+              <label className="flex items-center gap-3 text-sm font-bold text-white cursor-pointer">
+                <input type="checkbox" checked={bingeApiEnabled} onChange={(e) => setBingeApiEnabled(e.target.checked)} className="h-4 w-4 accent-cyan-400" />
+                <span>Enable BingeAPI iframe fallback</span>
+              </label>
+              <p className="text-[11px] leading-relaxed text-gray-400">Used only when the selected Cartoon provider has no validated stream. Requires TMDB_API_KEY in backend environment. Exact title/year, animation genre and non-Japanese origin must be verified; episode must exist in the requested season. BingeAPI manages its own internal servers and subtitles; Novaverse will not invent track metadata.</p>
             </div>
 
             {/* Server-Side Secret Status (Read-Only, NEVER displays secret value) */}

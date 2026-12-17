@@ -216,6 +216,7 @@ export async function saveCartoonAdminConfig(payload: {
   activeProvider?: CartoonProviderId;
   workerApiUrl?: string;
   kartoonsBaseUrl?: string;
+  bingeApiEnabled?: boolean;
 }): Promise<{
   success: boolean;
   data?: CartoonAdminConfigPayload;

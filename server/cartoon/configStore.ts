@@ -10,6 +10,7 @@ const DEFAULT_CONFIG: CartoonProviderConfig = {
   activeProvider: 'expert_chainsaw',
   workerApiUrl: '',
   kartoonsBaseUrl: '',
+  bingeApiEnabled: false,
   updatedAt: null,
   updatedBy: null,
 };
@@ -32,6 +33,7 @@ function loadConfigFromDisk(): CartoonProviderConfig {
     activeProvider: sanitizeProviderId(process.env.CARTOON_ACTIVE_PROVIDER),
     workerApiUrl: (process.env.CARTOON_WORKER_API_URL || '').trim().replace(/\/+$/, ''),
     kartoonsBaseUrl: (process.env.KARTOONS_API_BASE_URL || '').trim().replace(/\/+$/, ''),
+    bingeApiEnabled: parseEnvBoolean(process.env.CARTOON_BINGEAPI_ENABLED, false),
     updatedAt: null,
     updatedBy: null,
   };
@@ -51,6 +53,7 @@ function loadConfigFromDisk(): CartoonProviderConfig {
             typeof raw.kartoonsBaseUrl === 'string'
               ? raw.kartoonsBaseUrl.trim().replace(/\/+$/, '')
               : envDefaults.kartoonsBaseUrl,
+          bingeApiEnabled: typeof raw.bingeApiEnabled === 'boolean' ? raw.bingeApiEnabled : envDefaults.bingeApiEnabled,
           updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : null,
           updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : null,
         };
@@ -75,7 +78,7 @@ export function resetCartoonConfigCache(): void {
 }
 
 export function updateCartoonConfig(
-  patch: Partial<Pick<CartoonProviderConfig, 'enabled' | 'activeProvider' | 'workerApiUrl' | 'kartoonsBaseUrl'>>,
+  patch: Partial<Pick<CartoonProviderConfig, 'enabled' | 'activeProvider' | 'workerApiUrl' | 'kartoonsBaseUrl' | 'bingeApiEnabled'>>,
   actorEmail: string | null = null
 ): { ok: true; config: CartoonProviderConfig } | { ok: false; error: string } {
   const current = getCartoonConfig();
@@ -109,6 +112,7 @@ export function updateCartoonConfig(
     activeProvider: patch.activeProvider ? sanitizeProviderId(patch.activeProvider) : current.activeProvider,
     workerApiUrl: nextWorkerUrl,
     kartoonsBaseUrl: nextKartoonsUrl,
+    bingeApiEnabled: typeof patch.bingeApiEnabled === 'boolean' ? patch.bingeApiEnabled : current.bingeApiEnabled,
     updatedAt: Date.now(),
     updatedBy: actorEmail,
   };
