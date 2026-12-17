@@ -243,6 +243,7 @@ cartoonRouter.post('/admin/config', requireSuperAdmin, (req: SuperAdminRequest, 
           : undefined,
       workerApiUrl: typeof body.workerApiUrl === 'string' ? body.workerApiUrl : undefined,
       kartoonsBaseUrl: typeof body.kartoonsBaseUrl === 'string' ? body.kartoonsBaseUrl : undefined,
+      bingeApiEnabled: typeof body.bingeApiEnabled === 'boolean' ? body.bingeApiEnabled : undefined,
     },
     req.superAdmin?.email || req.superAdmin?.uid || null
   );
