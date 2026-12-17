@@ -121,7 +121,7 @@ export class CartoonService {
       enabled: config.enabled,
       activeProvider: config.activeProvider,
       workerConfigured: Boolean(config.workerApiUrl),
-      kartoonsBaseConfigured: Boolean(config.kartoonsBaseUrl),
+      kartoonsBaseConfigured: Boolean(config.kartoonsBaseUrl || process.env.KARTOONS_API_BASE_URL || 'https://api.kartoons.to'),
       kartoonsStreamsPermitted: kartoonsPolicy.streamsPermitted,
       bingeApiEnabled: config.bingeApiEnabled,
       allowlistCounts: {
@@ -191,7 +191,6 @@ export class CartoonService {
           currentPage: res.currentPage,
           totalPages: res.totalPages,
           filteredOutCount: res.filteredOutCount,
-          message: res.message,
         };
       }
 
@@ -251,7 +250,6 @@ export class CartoonService {
           currentPage: res.currentPage,
           totalPages: res.totalPages,
           filteredOutCount: res.filteredOutCount,
-          message: res.message,
         };
       }
 
@@ -312,20 +310,7 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        const [seriesRes, moviesRes] = await Promise.all([
-          type === 'movie'
-            ? Promise.resolve({ items: [] as CartoonItem[], filteredOutCount: 0 })
-            : this.createKartoonsAdapter().listPublicCatalog('series', page),
-          type === 'series'
-            ? Promise.resolve({ items: [] as CartoonItem[], filteredOutCount: 0 })
-            : this.createKartoonsAdapter().listPublicCatalog('movie', page),
-        ]);
-        const q = trimmed.toLowerCase();
-        return {
-          series: seriesRes.items.filter((it) => it.title.toLowerCase().includes(q)),
-          movies: moviesRes.items.filter((it) => it.title.toLowerCase().includes(q)),
-          filteredOutCount: seriesRes.filteredOutCount + moviesRes.filteredOutCount,
-        };
+        return await this.createKartoonsAdapter().search(trimmed, page, type);
       }
 
       return await this.createExpertChainsawAdapter().search(trimmed, page, type);
@@ -357,10 +342,10 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        return {
-          data: null,
-          message: 'Kartoons series detail endpoint requires an authorized Kartoons API configuration.',
-        };
+        const detail = await this.createKartoonsAdapter().getSeriesDetail(id, season);
+        return detail
+          ? { data: detail }
+          : { data: null, message: 'Series not found or excluded because it is not a verified Cartoon Series.' };
       }
       const detail = await this.createExpertChainsawAdapter().getSeriesDetail(id, season);
       if (!detail) {
@@ -480,15 +465,10 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        const streamAvailability = await this.createKartoonsAdapter().getProtectedStreams({
-          contentType: 'movie',
-          id,
-          title: id.replace(/-/g, ' '),
-        });
-        return {
-          data: null,
-          message: streamAvailability.message || 'Kartoons movie details unavailable.',
-        };
+        const detail = await this.createKartoonsAdapter().getMovieDetail(id);
+        return detail
+          ? { data: detail }
+          : { data: null, message: 'Movie not found or excluded because it is not a verified Cartoon Movie.' };
       }
 
       const detail = await this.createExpertChainsawAdapter().getMovieDetailAndStreams(id);

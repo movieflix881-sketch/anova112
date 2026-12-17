@@ -208,8 +208,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
                 >
                   <div className="text-sm font-bold">Kartoons Adapter (Strict Auth Compliance)</div>
                   <div className="mt-1 text-xs text-gray-400">
-                    Public metadata only unless KARTOONS_SERVER_TOKEN and explicit authorization are
-                    configured in backend env.
+                    Uses the fork's Cloudstream + Stremio API. Backend token and explicit shared-use authorization are required.
                   </div>
                 </button>
               </div>
@@ -241,7 +240,7 @@ export function AdminCartoonSettings({ isSuperAdmin = false }: { isSuperAdmin?: 
                 type="url"
                 value={kartoonsBaseUrl}
                 onChange={(e) => setKartoonsBaseUrl(e.target.value)}
-                placeholder="https://api.kartoons.me"
+                placeholder="https://api.kartoons.to"
                 className="w-full rounded-xl border border-white/10 bg-black/40 px-4 py-2.5 text-sm text-white placeholder:text-gray-600 focus:border-primary focus:outline-none"
               />
             </div>
