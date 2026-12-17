@@ -525,31 +525,21 @@ export class CartoonService {
     try {
       const detail = await this.createExpertChainsawAdapter().getMovieDetailAndStreams(id);
       if (!detail) {
-        return {
-          available: false,
-          provider: 'expert_chainsaw',
-          contentType: 'movie',
-          titleId: id,
-          exactIdentityKey: `${id}:movie`,
-          servers: [],
-          reasonCode: 'NOT_VERIFIED_CARTOON',
-          message: 'Title not found or excluded because it is not a verified Cartoon Movie.',
-          checkedAt: Date.now(),
+        const unavailable: CartoonStreamResult = {
+          available: false, provider: 'expert_chainsaw', contentType: 'movie', titleId: id,
+          exactIdentityKey: `${id}:movie`, servers: [], reasonCode: 'NOT_VERIFIED_CARTOON',
+          message: 'Title not found or excluded because it is not a verified Cartoon Movie.', checkedAt: Date.now(),
         };
+        return this.useBingeFallback(unavailable, curatedMovie?.title || '', curatedMovie?.year);
       }
       return this.useBingeFallback(detail.streamAvailability, detail.title, detail.year);
     } catch (err: any) {
-      return {
-        available: false,
-        provider: 'expert_chainsaw',
-        contentType: 'movie',
-        titleId: id,
-        exactIdentityKey: `${id}:movie`,
-        servers: [],
-        reasonCode: 'UPSTREAM_UNAVAILABLE',
-        message: err?.message || 'Unable to resolve Cartoon Movie streams.',
-        checkedAt: Date.now(),
+      const unavailable: CartoonStreamResult = {
+        available: false, provider: 'expert_chainsaw', contentType: 'movie', titleId: id,
+        exactIdentityKey: `${id}:movie`, servers: [], reasonCode: 'UPSTREAM_UNAVAILABLE',
+        message: err?.message || 'Unable to resolve Cartoon Movie streams.', checkedAt: Date.now(),
       };
+      return this.useBingeFallback(unavailable, curatedMovie?.title || '', curatedMovie?.year);
     }
   }
 }
