@@ -3,6 +3,7 @@ import { classifyCartoonCandidate, getClassifierAuditStats } from './classifier.
 import { getCartoonConfig, getKartoonsServerTokenPolicy } from './configStore.ts';
 import { ExpertChainsawCartoonAdapter } from './adapters/expertChainsawAdapter.ts';
 import { KartoonsCartoonAdapter } from './adapters/kartoonsAdapter.ts';
+import { BingeApiCartoonAdapter } from './adapters/bingeApiAdapter.ts';
 import type {
   CartoonAdminStatusPayload,
   CartoonAudioTrack,
@@ -85,6 +86,25 @@ export class CartoonService {
     return new ExpertChainsawCartoonAdapter({
       workerApiUrl: config.workerApiUrl,
     });
+  }
+
+  private createBingeApiAdapter(): BingeApiCartoonAdapter {
+    return new BingeApiCartoonAdapter();
+  }
+
+  private findCuratedTitle(id: string, type: CartoonContentType) {
+    const entries = type === 'series' ? CURATED_CARTOON_SERIES : CURATED_CARTOON_MOVIES;
+    const key = id.toLowerCase();
+    return entries.find((entry) => entry.canonicalSlug.toLowerCase() === key || entry.aliases.some((alias) => alias.toLowerCase() === key)) || null;
+  }
+
+  private async useBingeFallback(primary: CartoonStreamResult, title: string, year: string | undefined): Promise<CartoonStreamResult> {
+    const config = getCartoonConfig();
+    if (primary.available || !config.bingeApiEnabled) return primary;
+    if (primary.contentType === 'series') {
+      return this.createBingeApiAdapter().getSeriesStreams(primary.titleId, title, year, primary.season || 0, primary.episode || 0);
+    }
+    return this.createBingeApiAdapter().getMovieStreams(primary.titleId, title, year);
   }
 
   private createKartoonsAdapter(): KartoonsCartoonAdapter {
@@ -389,14 +409,15 @@ export class CartoonService {
       };
     }
 
+    const curatedSeries = this.findCuratedTitle(id, 'series');
+    const fallbackTitle = curatedSeries?.title || id.replace(/-/g, ' ');
+    const fallbackYear = curatedSeries?.year;
+
     if (config.activeProvider === 'kartoons') {
-      return this.createKartoonsAdapter().getProtectedStreams({
-        contentType: 'series',
-        id,
-        title: id.replace(/-/g, ' '),
-        season,
-        episode,
+      const primary = await this.createKartoonsAdapter().getProtectedStreams({
+        contentType: 'series', id, title: fallbackTitle, season, episode,
       });
+      return this.useBingeFallback(primary, fallbackTitle, fallbackYear);
     }
 
     const adapter = this.createExpertChainsawAdapter();
@@ -440,9 +461,10 @@ export class CartoonService {
       }
     }
 
-    return adapter.getSeriesStreams(id, season, episode, {
-      title: id.replace(/-/g, ' '),
+    const primary = await adapter.getSeriesStreams(id, season, episode, {
+      title: fallbackTitle,
     });
+    return this.useBingeFallback(primary, fallbackTitle, fallbackYear);
   }
 
   async getMovieDetail(id: string): Promise<{
@@ -496,12 +518,12 @@ export class CartoonService {
       return buildDisabledStreamResult('movie', id);
     }
 
+    const curatedMovie = this.findCuratedTitle(id, 'movie');
     if (config.activeProvider === 'kartoons') {
-      return this.createKartoonsAdapter().getProtectedStreams({
-        contentType: 'movie',
-        id,
-        title: id.replace(/-/g, ' '),
+      const primary = await this.createKartoonsAdapter().getProtectedStreams({
+        contentType: 'movie', id, title: curatedMovie?.title || id.replace(/-/g, ' '),
       });
+      return this.useBingeFallback(primary, curatedMovie?.title || id.replace(/-/g, ' '), curatedMovie?.year);
     }
 
     try {
@@ -519,7 +541,7 @@ export class CartoonService {
           checkedAt: Date.now(),
         };
       }
-      return detail.streamAvailability;
+      return this.useBingeFallback(detail.streamAvailability, detail.title, detail.year);
     } catch (err: any) {
       return {
         available: false,
