@@ -312,20 +312,7 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        const [seriesRes, moviesRes] = await Promise.all([
-          type === 'movie'
-            ? Promise.resolve({ items: [] as CartoonItem[], filteredOutCount: 0 })
-            : this.createKartoonsAdapter().listPublicCatalog('series', page),
-          type === 'series'
-            ? Promise.resolve({ items: [] as CartoonItem[], filteredOutCount: 0 })
-            : this.createKartoonsAdapter().listPublicCatalog('movie', page),
-        ]);
-        const q = trimmed.toLowerCase();
-        return {
-          series: seriesRes.items.filter((it) => it.title.toLowerCase().includes(q)),
-          movies: moviesRes.items.filter((it) => it.title.toLowerCase().includes(q)),
-          filteredOutCount: seriesRes.filteredOutCount + moviesRes.filteredOutCount,
-        };
+        return await this.createKartoonsAdapter().search(trimmed, page, type);
       }
 
       return await this.createExpertChainsawAdapter().search(trimmed, page, type);
