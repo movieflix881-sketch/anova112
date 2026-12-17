@@ -57,6 +57,24 @@ test('Unknown or ambiguous animated titles are excluded conservatively (fail-clo
   assert.equal(ambiguous.decision, 'exclude_ambiguous');
 });
 
+test('Cartoon-style Japanese family movies are admitted only to Cartoon Movies', () => {
+  const cartoonMovies = [
+    "Doraemon: Nobita's Dinosaur",
+    "Doraemon: Nobita's New Dinosaur",
+    'Crayon Shin-chan: The Adult Empire Strikes Back',
+    'Pokémon: The First Movie',
+    'Pokémon: The Movie 2000',
+    'Pokémon 3: The Movie',
+    'Digimon Adventure: Our War Game!',
+  ];
+  for (const title of cartoonMovies) {
+    assert.equal(isStrictlyCartoonMovie({ title, declaredType: 'movie' }), true, `Expected ${title} admitted as Cartoon Movie`);
+    const seriesAttempt = classifyCartoonCandidate({ title, expectedType: 'series', declaredType: 'series' });
+    assert.equal(seriesAttempt.admitted, false, `Expected ${title} excluded from Cartoon Series`);
+    assert.equal(seriesAttempt.decision, 'exclude_wrong_type');
+  }
+});
+
 test('Cartoon Series and Cartoon Movies stay strictly separated', () => {
   // Series admitted only in series, rejected in movies
   for (const title of ['Ben 10', 'Gravity Falls', 'SpongeBob SquarePants', 'Avatar: The Last Airbender', 'Tom and Jerry', 'Doraemon', 'Crayon Shin-chan', 'Pokémon', 'Digimon Adventure', 'Beyblade', 'Hamtaro']) {
