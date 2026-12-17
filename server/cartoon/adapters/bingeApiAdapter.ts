@@ -41,7 +41,7 @@ export class BingeApiCartoonAdapter {
 
   private async resolve(title: string, year: string | undefined, type: CartoonContentType): Promise<number | null> {
     const query = title.trim();
-    if (!query || !year || !/^\\d{4}$/.test(year)) return null;
+    if (!query || !year || !/^\d{4}$/.test(year)) return null;
     const endpoint = type === 'series' ? '/search/tv' : '/search/movie';
     const yearParam = type === 'series' ? 'first_air_date_year' : 'year';
     const results = await this.get(`${endpoint}?query=${encodeURIComponent(query)}&${yearParam}=${encodeURIComponent(year)}&include_adult=false`);
