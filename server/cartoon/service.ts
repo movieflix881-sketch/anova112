@@ -123,6 +123,7 @@ export class CartoonService {
       workerConfigured: Boolean(config.workerApiUrl),
       kartoonsBaseConfigured: Boolean(config.kartoonsBaseUrl),
       kartoonsStreamsPermitted: kartoonsPolicy.streamsPermitted,
+      bingeApiEnabled: config.bingeApiEnabled,
       allowlistCounts: {
         series: CURATED_CARTOON_SERIES.length,
         movies: CURATED_CARTOON_MOVIES.length,
