@@ -191,7 +191,6 @@ export class CartoonService {
           currentPage: res.currentPage,
           totalPages: res.totalPages,
           filteredOutCount: res.filteredOutCount,
-          message: res.message,
         };
       }
 
