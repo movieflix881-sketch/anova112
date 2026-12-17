@@ -121,7 +121,7 @@ export class CartoonService {
       enabled: config.enabled,
       activeProvider: config.activeProvider,
       workerConfigured: Boolean(config.workerApiUrl),
-      kartoonsBaseConfigured: Boolean(config.kartoonsBaseUrl),
+      kartoonsBaseConfigured: Boolean(config.kartoonsBaseUrl || process.env.KARTOONS_API_BASE_URL || 'https://api.kartoons.to'),
       kartoonsStreamsPermitted: kartoonsPolicy.streamsPermitted,
       bingeApiEnabled: config.bingeApiEnabled,
       allowlistCounts: {
