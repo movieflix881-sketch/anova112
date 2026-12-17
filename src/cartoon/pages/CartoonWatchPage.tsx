@@ -209,6 +209,7 @@ export function CartoonWatchPage({ contentType }: CartoonWatchPageProps) {
               src={activeServer.embedUrl}
               title={`Cartoon Player - ${activeServer.name}`}
               className="h-full w-full border-0"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
               allowFullScreen
               referrerPolicy="no-referrer"
             />
