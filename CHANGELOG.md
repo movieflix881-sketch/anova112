@@ -30,3 +30,13 @@
 - Movie Scraper and Movies UI (`src/movies/*`, Movie Scraper routes in `server.ts`, Movie Importer in `src/pages/Admin.tsx`).
 - Existing Anime pages (`src/pages/Home.tsx`, `Detail.tsx`, `Watch.tsx`, `Search.tsx`, `Discover.tsx`, `Network.tsx`, `Download.tsx`, `Profile.tsx`).
 - Existing authentication, Firebase sync, Telegram integration, and VPS Manager.
+
+
+## 2026-12-17 — BingeAPI Cartoon fallback (branch: novaverse/cartoon-bingeapi-integration)
+
+- Added an opt-in BingeAPI iframe adapter as a secondary playback fallback; it does not replace the existing Cartoon catalogue provider.
+- Requires backend `TMDB_API_KEY` for strict TMDB identity resolution and `CARTOON_BINGEAPI_ENABLED=true` or the Super Admin toggle. Both Cartoon master provider and BingeAPI fallback default OFF.
+- Resolver requires a unique exact title/year match, TMDB Animation genre, and non-Japanese origin. TV playback additionally verifies the requested season and episode exist before constructing an episode-specific embed URL.
+- BingeAPI's server selection and subtitles remain inside its iframe; Novaverse deliberately returns no invented audio/subtitle track metadata.
+- Added tests for exact episode validation and Japanese-origin exclusion, plus a branch-scoped GitHub Actions workflow for lint, tests, and build.
+- No Anime API or Movie Scraper files intentionally modified. Build/test results must be confirmed from the CI run before merging.
