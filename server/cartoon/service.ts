@@ -357,10 +357,10 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        return {
-          data: null,
-          message: 'Kartoons series detail endpoint requires an authorized Kartoons API configuration.',
-        };
+        const detail = await this.createKartoonsAdapter().getSeriesDetail(id, season);
+        return detail
+          ? { data: detail }
+          : { data: null, message: 'Series not found or excluded because it is not a verified Cartoon Series.' };
       }
       const detail = await this.createExpertChainsawAdapter().getSeriesDetail(id, season);
       if (!detail) {
@@ -480,15 +480,10 @@ export class CartoonService {
 
     try {
       if (config.activeProvider === 'kartoons') {
-        const streamAvailability = await this.createKartoonsAdapter().getProtectedStreams({
-          contentType: 'movie',
-          id,
-          title: id.replace(/-/g, ' '),
-        });
-        return {
-          data: null,
-          message: streamAvailability.message || 'Kartoons movie details unavailable.',
-        };
+        const detail = await this.createKartoonsAdapter().getMovieDetail(id);
+        return detail
+          ? { data: detail }
+          : { data: null, message: 'Movie not found or excluded because it is not a verified Cartoon Movie.' };
       }
 
       const detail = await this.createExpertChainsawAdapter().getMovieDetailAndStreams(id);
