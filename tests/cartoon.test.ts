@@ -439,7 +439,10 @@ test('Kartoons adapter follows the fork Cloudstream and Stremio endpoint contrac
     assert.ok(calls.some((url) => url.includes('/api/cloudstream/show/ben10-id')));
     assert.ok(calls.some((url) => url.includes('/api/cloudstream/show/ben10-id/season/season-1/episodes')));
     assert.ok(calls.some((url) => url.includes('/api/stremio/stream/series/kartoons:episode-object-id-1.json')));
-    assert.ok(calls.every((url) => new URL(url).searchParams.get('token') === 'test-kartoons-token'));
+    const apiCalls = calls.filter((url) => new URL(url).hostname === 'api.kartoons.to');
+    assert.ok(apiCalls.length > 0);
+    assert.ok(apiCalls.every((url) => new URL(url).searchParams.get('token') === 'test-kartoons-token'));
+    // CDN HLS playlist requests must not receive the private Kartoons API token.
   } finally {
     if (previousToken === undefined) delete process.env.KARTOONS_SERVER_TOKEN;
     else process.env.KARTOONS_SERVER_TOKEN = previousToken;
