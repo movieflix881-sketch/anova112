@@ -393,3 +393,57 @@ test('Cartoon provider defaults OFF, blocks SSRF URLs in admin config, and prote
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+test('Kartoons adapter follows the fork Cloudstream and Stremio endpoint contract with exact episode IDs', async () => {
+  const previousToken = process.env.KARTOONS_SERVER_TOKEN;
+  const previousAllowed = process.env.KARTOONS_SERVER_TOKEN_AUTHORIZED;
+  process.env.KARTOONS_SERVER_TOKEN = 'test-kartoons-token';
+  process.env.KARTOONS_SERVER_TOKEN_AUTHORIZED = 'true';
+  const calls: string[] = [];
+  const adapter = new KartoonsCartoonAdapter({
+    baseUrl: 'https://api.kartoons.to',
+    httpGet: async (url: string) => {
+      calls.push(url);
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/api/cloudstream/show/ben10-id')) {
+        return { status: 200, data: { success: true, data: {
+          _id: 'ben10-id', title: 'Ben 10', description: 'Cartoon series',
+          image: 'https://images.example/ben10.jpg', releaseYear: 2005, tags: ['Action', 'Adventure'],
+          seasons: [{ _id: 'season-id', seasonNumber: 1, slug: 'season-1', title: 'Season 1' }],
+        } } };
+      }
+      if (parsed.pathname.endsWith('/api/cloudstream/show/ben10-id/season/season-1/episodes')) {
+        return { status: 200, data: { success: true, data: [
+          { _id: 'episode-object-id-1', episodeNumber: 1, title: 'And Then There Were 10' },
+        ] } };
+      }
+      if (parsed.pathname.endsWith('/api/stremio/stream/series/kartoons:episode-object-id-1.json')) {
+        return { status: 200, data: { streams: [
+          { name: 'Main HLS', url: 'https://cdn.example/ben10/master.m3u8' },
+        ] } };
+      }
+      return { status: 404, data: {} };
+    },
+  });
+
+  try {
+    const detail = await adapter.getSeriesDetail('ben10-id', 1);
+    assert.ok(detail);
+    assert.equal(detail?.episodes[0]?.id, 'episode-object-id-1');
+    const streams = await adapter.getProtectedStreams({
+      contentType: 'series', id: 'ben10-id', title: 'Ben 10', season: 1, episode: 1,
+    });
+    assert.equal(streams.available, true);
+    assert.equal(streams.servers[0]?.streamUrl, 'https://cdn.example/ben10/master.m3u8');
+    assert.ok(calls.some((url) => url.includes('/api/cloudstream/show/ben10-id')));
+    assert.ok(calls.some((url) => url.includes('/api/cloudstream/show/ben10-id/season/season-1/episodes')));
+    assert.ok(calls.some((url) => url.includes('/api/stremio/stream/series/kartoons:episode-object-id-1.json')));
+    assert.ok(calls.every((url) => new URL(url).searchParams.get('token') === 'test-kartoons-token'));
+  } finally {
+    if (previousToken === undefined) delete process.env.KARTOONS_SERVER_TOKEN;
+    else process.env.KARTOONS_SERVER_TOKEN = previousToken;
+    if (previousAllowed === undefined) delete process.env.KARTOONS_SERVER_TOKEN_AUTHORIZED;
+    else process.env.KARTOONS_SERVER_TOKEN_AUTHORIZED = previousAllowed;
+  }
+});
