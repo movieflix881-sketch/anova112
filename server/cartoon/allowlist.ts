@@ -13,8 +13,9 @@ export interface CuratedCartoonEntry {
 }
 
 /**
- * Conservative, curated allowlist of verified non-anime Cartoon Series.
- * Anime titles are strictly forbidden from this list.
+ * Curated Cartoon Series allowlist. Includes selected family/kids-oriented Japanese
+ * animated franchises that Novaverse intentionally classifies as cartoons.
+ * Conventional action anime remain excluded by the classifier.
  */
 export const CURATED_CARTOON_SERIES: CuratedCartoonEntry[] = [
   {
@@ -695,6 +696,76 @@ export const CURATED_CARTOON_SERIES: CuratedCartoonEntry[] = [
  * Anime films (Studio Ghibli, Makoto Shinkai, Demon Slayer movies, etc.) are strictly forbidden.
  */
 export const CURATED_CARTOON_MOVIES: CuratedCartoonEntry[] = [
+  {
+    canonicalSlug: 'doraemon-nobitas-dinosaur',
+    title: "Doraemon: Nobita's Dinosaur",
+    aliases: ["doraemon nobita's dinosaur", 'doraemon nobitas dinosaur'],
+    contentType: 'movie',
+    studio: 'Shin-Ei Animation',
+    year: '1980',
+    genres: ['Adventure', 'Family', 'Science Fiction', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'doraemon-nobitas-new-dinosaur',
+    title: "Doraemon: Nobita's New Dinosaur",
+    aliases: ["doraemon nobita's new dinosaur", 'doraemon nobitas new dinosaur'],
+    contentType: 'movie',
+    studio: 'Shin-Ei Animation',
+    year: '2020',
+    genres: ['Adventure', 'Family', 'Science Fiction', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'crayon-shin-chan-adult-empire-strikes-back',
+    title: 'Crayon Shin-chan: The Adult Empire Strikes Back',
+    aliases: ['crayon shin chan the adult empire strikes back', 'shin chan the adult empire strikes back'],
+    contentType: 'movie',
+    studio: 'Shin-Ei Animation',
+    year: '2001',
+    genres: ['Comedy', 'Family', 'Adventure', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'pokemon-the-first-movie',
+    title: 'Pokémon: The First Movie',
+    aliases: ['pokemon the first movie', 'pokemon movie mewtwo strikes back'],
+    contentType: 'movie',
+    studio: 'OLM',
+    year: '1998',
+    genres: ['Adventure', 'Family', 'Fantasy', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'pokemon-the-movie-2000',
+    title: 'Pokémon: The Movie 2000',
+    aliases: ['pokemon the movie 2000', 'pokemon 2000 the power of one'],
+    contentType: 'movie',
+    studio: 'OLM',
+    year: '1999',
+    genres: ['Adventure', 'Family', 'Fantasy', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'pokemon-3-the-movie',
+    title: 'Pokémon 3: The Movie',
+    aliases: ['pokemon 3 the movie', 'pokemon spell of the unown'],
+    contentType: 'movie',
+    studio: 'OLM',
+    year: '2000',
+    genres: ['Adventure', 'Family', 'Fantasy', 'Animation'],
+    originCountry: 'JP',
+  },
+  {
+    canonicalSlug: 'digimon-adventure-our-war-game',
+    title: 'Digimon Adventure: Our War Game!',
+    aliases: ['digimon adventure our war game', 'digimon our war game'],
+    contentType: 'movie',
+    studio: 'Toei Animation',
+    year: '2000',
+    genres: ['Adventure', 'Family', 'Science Fiction', 'Animation'],
+    originCountry: 'JP',
+  },
   {
     canonicalSlug: 'toy-story',
     title: 'Toy Story',

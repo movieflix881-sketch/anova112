@@ -115,6 +115,12 @@ function hasAnimeSignal(input: CartoonClassificationInput): string | null {
     'digimon', 'digimon adventure', 'digimon adventure 2020',
     'beyblade', 'beyblade burst', 'beyblade metal fusion', 'beyblade x',
     'hamtaro', 'tottoko hamutaro',
+    "doraemon nobitas dinosaur", "doraemon nobitas new dinosaur",
+    'crayon shin chan the adult empire strikes back',
+    'pokemon the first movie', 'pokemon movie mewtwo strikes back',
+    'pokemon the movie 2000', 'pokemon 2000 the power of one',
+    'pokemon 3 the movie', 'pokemon spell of the unown',
+    'digimon adventure our war game',
   ]);
   const exactTitle = normalizeCartoonText(input.title);
   const exactSlug = normalizeCartoonText(input.slug || input.id || '');
