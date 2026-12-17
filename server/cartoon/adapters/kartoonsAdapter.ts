@@ -218,7 +218,7 @@ export class KartoonsCartoonAdapter {
       }
       const payload = await this.request(stremioPath, 'stremio');
       const rawStreams: any[] = Array.isArray(payload?.streams) ? payload.streams : [];
-      const subtitlePayload = await this.request(stremioPath.replace(/^stream\\//, 'subtitles/'), 'stremio')
+      const subtitlePayload = await this.request(stremioPath.replace('stream/', 'subtitles/'), 'stremio')
         .catch(() => ({ subtitles: [] }));
       const subtitleRows: any[] = Array.isArray(subtitlePayload?.subtitles) ? subtitlePayload.subtitles : [];
       const servers: CartoonServerOption[] = [];
