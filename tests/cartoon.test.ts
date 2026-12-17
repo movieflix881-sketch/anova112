@@ -299,7 +299,7 @@ test('BingeAPI fallback requires exact TMDB identity, animation genre, non-Japan
   assert.equal(valid.servers.length, 1);
   assert.equal(valid.servers[0].playbackType, 'iframe');
   assert.equal(valid.servers[0].audioTracks.length, 0);
-  assert.match(valid.servers[0].embedUrl || '', /\\/embed\\/tv\\/123\\/2\\/3/);
+  assert.match(valid.servers[0].embedUrl || '', /\/embed\/tv\/123\/2\/3/);
 
   const wrongEpisode = await adapter.getSeriesStreams('ben-10', 'Ben 10', '2005', 2, 4);
   assert.equal(wrongEpisode.available, false);
