@@ -32,6 +32,8 @@ export interface CanonicalAnimePayload {
   dubAvailable?: boolean;
   provider?: string;
   renimeProvider?: string;
+  zanixId?: string;
+  zanixSlug?: string;
 }
 
 function toPositiveInt(value: unknown): number | undefined {
@@ -144,6 +146,13 @@ export function buildCanonicalAnimePayload(input: any, fallbackId?: string): Can
     dubAvailable: typeof input?.dubAvailable === 'boolean' ? input.dubAvailable : undefined,
     provider: typeof input?.provider === 'string' && input.provider.trim() ? input.provider.trim() : undefined,
     renimeProvider: typeof input?.renimeProvider === 'string' && input.renimeProvider.trim() ? input.renimeProvider.trim() : undefined,
+    zanixId:
+      typeof input?.zanixId === 'string' && input.zanixId.trim()
+        ? input.zanixId.trim().replace(/^zanix-/i, '')
+        : rawId.startsWith('zanix-')
+          ? rawId.slice(6)
+          : undefined,
+    zanixSlug: typeof input?.zanixSlug === 'string' && input.zanixSlug.trim() ? input.zanixSlug.trim() : undefined,
   };
 }
 
@@ -169,6 +178,11 @@ export function buildAnimeIdentityQueryParams(
     if (payload.renimeProvider) {
       params.set('renimeProvider', payload.renimeProvider);
     }
+  } else if (payload?.provider === 'zanix') {
+    params.set('provider', 'zanix');
+  }
+  if (payload?.zanixId) {
+    params.set('zanixId', String(payload.zanixId).replace(/^zanix-/i, ''));
   }
   if (extra) {
     for (const [key, val] of Object.entries(extra)) {
@@ -199,7 +213,7 @@ export function buildAnimeDetailRoute(
 
 export function buildAnimeWatchRoute(
   animeOrId: any,
-  options: { ep?: number | string; server?: string; audio?: string; lang?: string; id?: string } = {}
+  options: { ep?: number | string; server?: string; audio?: string; lang?: string; id?: string; provider?: string; zanixId?: string; zanixEpId?: string } = {}
 ): { to: string; state: { anime: CanonicalAnimePayload } } {
   const payload = buildCanonicalAnimePayload(
     typeof animeOrId === 'string' ? { id: animeOrId } : animeOrId,
@@ -211,6 +225,9 @@ export function buildAnimeWatchRoute(
     server: options.server,
     audio: options.audio,
     lang: options.lang,
+    provider: options.provider,
+    zanixId: options.zanixId,
+    zanixEpId: options.zanixEpId,
   });
   const qs = params.toString();
   return {
@@ -302,8 +319,10 @@ export function readAnimeIdentityHints(
   const urlType = searchParams.get('type')?.trim() || searchParams.get('format')?.trim() || undefined;
   const urlProvider = searchParams.get('provider')?.trim() || undefined;
   const urlRenimeProvider = searchParams.get('renimeProvider')?.trim() || undefined;
+  const urlZanixId = searchParams.get('zanixId')?.trim() || undefined;
+  const routeZanixId = routeId && routeId.startsWith('zanix-') ? routeId.slice(6) : undefined;
 
-  if (!stateAnime && !urlAlId && !urlMalId && !urlTitle && !urlProvider) {
+  if (!stateAnime && !urlAlId && !urlMalId && !urlTitle && !urlProvider && !urlZanixId && !routeZanixId) {
     return null;
   }
 
@@ -315,8 +334,9 @@ export function readAnimeIdentityHints(
       malId: stateAnime?.malId || urlMalId,
       title: stateAnime?.title || urlTitle,
       type: stateAnime?.type || urlType,
-      provider: stateAnime?.provider || urlProvider,
+      provider: stateAnime?.provider || urlProvider || (routeZanixId ? 'zanix' : undefined),
       renimeProvider: stateAnime?.renimeProvider || urlRenimeProvider,
+      zanixId: stateAnime?.zanixId || urlZanixId || routeZanixId,
     },
     routeId
   );

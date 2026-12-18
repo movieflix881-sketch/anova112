@@ -45,9 +45,12 @@ import {
   VpsMetricSample,
   VpsResourceMetrics,
   VpsServiceStatus,
+  checkVpsAgent,
+  establishVpsAdminSession,
   executeVpsContainerAction,
   executeVpsServiceAction,
   getVpsAuditLogs,
+  getVpsClientSessionState,
   getVpsContainerDetails,
   getVpsContainerLogs,
   getVpsContainers,
@@ -244,29 +247,83 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
   }, [feedback]);
 
   const loadAllVpsData = useCallback(
-    async (isManualRefresh = false) => {
+    async (isManualRefresh = false, forceAgentCheck = false) => {
       if (!hasSuperAdminAccess || !authContext) {
+        setAutoRefresh(false);
         setConnectionState('unauthorized');
+        setAgentStatus(null);
+        setMetrics(null);
+        setContainers([]);
+        setServices([]);
+        setAuditLogs([]);
         setLoading(false);
+        setRefreshing(false);
         return;
       }
 
       if (isManualRefresh) setRefreshing(true);
       else setLoading(true);
 
-      const statusRes = await getVpsStatus(authContext);
+      // Establish server-side HttpOnly Admin VPS session + in-memory CSRF token if not yet active
+      // (automatically re-established across page refreshes, logout/login, and new Admin sessions)
+      const clientSess = getVpsClientSessionState();
+      if (!clientSess.sessionActive || !clientSess.hasCsrfToken) {
+        const sessionRes = await establishVpsAdminSession(authContext);
+        if (!sessionRes.ok && sessionRes.httpStatus === 401) {
+          setAutoRefresh(false);
+          setConnectionState('unauthorized');
+          setStatusError(
+            sessionRes.error || 'Server-verified Firebase Super Admin authentication is required.'
+          );
+          setAgentStatus(null);
+          setMetrics(null);
+          setContainers([]);
+          setServices([]);
+          setAuditLogs([]);
+          setLoading(false);
+          setRefreshing(false);
+          return;
+        }
+      }
+
+      let statusRes = forceAgentCheck
+        ? await checkVpsAgent(authContext)
+        : await getVpsStatus(authContext);
+
+      // Transparently re-establish session once if the backend restarted and cleared in-memory sessions
+      if (!statusRes.ok && statusRes.code === 'SESSION_TERMINATED') {
+        const retrySession = await establishVpsAdminSession(authContext);
+        if (retrySession.ok) {
+          statusRes = forceAgentCheck
+            ? await checkVpsAgent(authContext)
+            : await getVpsStatus(authContext);
+        }
+      }
+
       setAgentStatus(statusRes.data);
       setConnectionState(statusRes.connectionState);
 
       if (!statusRes.ok || statusRes.connectionState !== 'connected') {
+        setAutoRefresh(false);
         setStatusError(
           statusRes.error ||
-            'VPS management controls remain disabled until the secure VPS backend agent is connected.'
+            'AnOvA Core VPS Gateway monitoring remains inactive until a valid metrics:read client credential is configured and authorized.'
         );
         setMetrics(null);
         setContainers([]);
         setServices([]);
-        setAuditLogs([]);
+        // Preserve audit trail visibility when Admin session is valid even if Gateway is unconfigured/scope-denied
+        if (
+          statusRes.connectionState === 'unconfigured' ||
+          statusRes.connectionState === 'scope_denied' ||
+          statusRes.data?.revokedOrInvalid
+        ) {
+          const auditRes = await getVpsAuditLogs(authContext);
+          if (auditRes.ok && Array.isArray(auditRes.data)) setAuditLogs(auditRes.data);
+          else setAuditLogs([]);
+        } else {
+          setAuditLogs([]);
+        }
         setLoading(false);
         setRefreshing(false);
         return;
@@ -281,14 +338,25 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
         getVpsAuditLogs(authContext),
       ]);
 
-      if (metricsRes.ok && metricsRes.data) setMetrics(metricsRes.data);
+      if (metricsRes.ok && metricsRes.data) {
+        setMetrics(metricsRes.data);
+      } else {
+        setMetrics(null);
+        if (
+          metricsRes.connectionState === 'unauthorized' ||
+          metricsRes.connectionState === 'scope_denied' ||
+          metricsRes.connectionState === 'offline'
+        ) {
+          setAutoRefresh(false);
+          setConnectionState(metricsRes.connectionState);
+        }
+      }
       if (containersRes.ok && Array.isArray(containersRes.data)) setContainers(containersRes.data);
       if (servicesRes.ok && Array.isArray(servicesRes.data)) setServices(servicesRes.data);
       if (auditRes.ok && Array.isArray(auditRes.data)) setAuditLogs(auditRes.data);
 
       const firstError =
         (!metricsRes.ok && metricsRes.error) ||
-        (!containersRes.ok && containersRes.error) ||
         (!servicesRes.ok && servicesRes.error) ||
         null;
       if (firstError) {
@@ -302,19 +370,54 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
   );
 
   useEffect(() => {
-    loadAllVpsData(false);
+    loadAllVpsData(false, false);
   }, [loadAllVpsData]);
 
+  // Safe Auto-Poll: runs only when authenticated, connected, enabled, and page is visible.
+  // Immediately pauses on tab hide, logout, auth/scope failure, or unmount.
   useEffect(() => {
-    if (!autoRefresh || connectionState !== 'connected') return;
-    const interval = window.setInterval(() => {
-      loadAllVpsData(true);
-    }, 15000);
-    return () => window.clearInterval(interval);
-  }, [autoRefresh, connectionState, loadAllVpsData]);
+    if (!autoRefresh || !hasSuperAdminAccess || connectionState !== 'connected') return;
 
-  const isBackendConnected = connectionState === 'connected' && Boolean(agentStatus?.connected);
-  const isReadOnlyAgent = Boolean(agentStatus?.readOnly || metrics?.readOnly);
+    let intervalId: number | null = null;
+
+    const startPolling = () => {
+      if (intervalId !== null || document.visibilityState === 'hidden') return;
+      intervalId = window.setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        loadAllVpsData(true, false);
+      }, 15000);
+    };
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [autoRefresh, hasSuperAdminAccess, connectionState, loadAllVpsData]);
+
+  const isBackendConnected =
+    connectionState === 'connected' &&
+    Boolean(agentStatus?.connected) &&
+    Boolean(agentStatus?.metricsAuthorized);
+  const isReadOnlyAgent = true;
+  const isDockerDisabled = true;
 
   const mergedServices = useMemo(() => {
     const byKey = new Map(services.map((s) => [s.key, s]));
@@ -538,7 +641,9 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
           <p className="font-black text-white uppercase tracking-wider text-[10px]">
             Server Security Gate Active · Fail-Closed Protection
           </p>
-          <p>Both server-side Firebase Admin SDK verification (<span className="font-mono text-gray-300">FIREBASE_SERVICE_ACCOUNT_JSON</span>) and VPS Agent configuration (<span className="font-mono text-gray-300">VPS_AGENT_URL</span> / <span className="font-mono text-gray-300">VPS_AGENT_SECRET</span>) must be confirmed before <span className="font-mono text-gray-300">/api/vps/*</span> controls become active.</p>
+          <p>
+            Server-side Firebase Admin verification (<span className="font-mono text-gray-300">FIREBASE_SERVICE_ACCOUNT_JSON</span>) and an AnOvA Core Gateway least-privilege client token (<span className="font-mono text-gray-300">VPS_GATEWAY_URL</span> / <span className="font-mono text-gray-300">VPS_GATEWAY_CLIENT_TOKEN</span> with <span className="font-mono text-gray-300">metrics:read</span> scope) are required before read-only VPS telemetry becomes active.
+          </p>
         </div>
       </div>
     );
@@ -602,6 +707,10 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
                       'px-2.5 py-0.5 rounded-lg border text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5',
                       isBackendConnected
                         ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        : connectionState === 'scope_denied'
+                        ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                        : connectionState === 'unauthorized'
+                        ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
                         : connectionState === 'offline'
                         ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
                         : 'bg-white/5 border-white/15 text-gray-300'
@@ -612,32 +721,30 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
                         'w-1.5 h-1.5 rounded-full',
                         isBackendConnected
                           ? 'bg-emerald-400 animate-pulse'
-                          : connectionState === 'offline'
+                          : connectionState === 'scope_denied' || connectionState === 'offline'
                           ? 'bg-amber-400'
+                          : connectionState === 'unauthorized'
+                          ? 'bg-rose-400'
                           : 'bg-gray-400'
                       )}
                     />
                     {isBackendConnected
-                      ? isReadOnlyAgent
-                        ? agentStatus?.temporaryTunnel
-                          ? 'Read-Only · Temp Quick Tunnel'
-                          : 'Agent Connected (Read-Only)'
-                        : 'Agent Connected'
+                      ? 'Gateway Connected · Read-Only'
+                      : connectionState === 'scope_denied'
+                      ? 'Identity Only · metrics:read Required'
+                      : agentStatus?.revokedOrInvalid
+                      ? 'Gateway Token Rejected / Revoked'
                       : connectionState === 'offline'
-                      ? 'Agent Offline'
+                      ? 'Gateway Offline'
                       : connectionState === 'unauthorized'
                       ? 'Auth Rejected'
-                      : 'Disabled · Backend Not Configured'}
+                      : 'Disabled · Gateway Token Not Configured'}
                   </span>
                 </div>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  {isBackendConnected && isReadOnlyAgent
-                    ? `Read-only telemetry console for Super Admin (${authContext?.email})${
-                        agentStatus?.temporaryTunnel
-                          ? ' · Temporary Cloudflare Quick Tunnel (non-production)'
-                          : ''
-                      }`
-                    : `Zero-secret infrastructure console for Super Admin (${authContext?.email})`}
+                  {isBackendConnected
+                    ? `AnOvA Core Gateway read-only telemetry for Super Admin (${authContext?.email})`
+                    : `Zero-secret AnOvA Core Gateway console for Super Admin (${authContext?.email})`}
                 </p>
               </div>
             </div>
@@ -649,7 +756,7 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
               className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-black uppercase tracking-wider text-gray-200 transition-colors cursor-pointer flex items-center gap-1.5"
             >
               <FileText size={14} className="text-primary" />
-              {showIntegrationGuide ? 'Hide Backend Spec' : 'Backend Requirements'}
+              {showIntegrationGuide ? 'Hide Gateway Spec' : 'Gateway Architecture'}
             </button>
 
             <button
@@ -669,28 +776,101 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
             </button>
 
             <button
-              onClick={() => loadAllVpsData(true)}
+              onClick={() => loadAllVpsData(true, true)}
               disabled={refreshing}
               className="px-4 py-2 rounded-xl bg-primary/15 hover:bg-primary/25 border border-primary/30 text-primary text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
             >
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
-              {refreshing ? 'Checking...' : 'Check Agent'}
+              {refreshing ? 'Verifying...' : 'Check Gateway'}
             </button>
           </div>
         </div>
 
-        {/* Honest Disabled / Disconnected Notice */}
+        {/* AnOvA Core Gateway Connection & Authentication Metadata Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5 space-y-0.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-gray-500 block">
+              Gateway Endpoint
+            </span>
+            <span className="text-xs font-mono text-gray-200 break-all">
+              {agentStatus?.gatewayUrl || 'https://agent.anova.cc.cd/gateway'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5 space-y-0.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-gray-500 block">
+              Auth & Granted Scopes
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span
+                className={cn(
+                  'px-1.5 py-0.5 rounded text-[10px] font-black uppercase',
+                  agentStatus?.sessionActive
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-white/5 text-gray-400'
+                )}
+              >
+                {agentStatus?.sessionActive ? 'HttpOnly + CSRF' : 'Session Inactive'}
+              </span>
+              {agentStatus?.scopes && agentStatus.scopes.length > 0 ? (
+                agentStatus.scopes.map((scope) => (
+                  <span
+                    key={scope}
+                    className={cn(
+                      'px-1.5 py-0.5 rounded font-mono text-[10px] font-bold',
+                      scope === 'metrics:read'
+                        ? 'bg-primary/15 text-primary'
+                        : 'bg-white/10 text-gray-300'
+                    )}
+                  >
+                    {scope}
+                  </span>
+                ))
+              ) : (
+                <span className="text-[11px] text-gray-500">No scopes verified</span>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5 space-y-0.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-gray-500 block">
+              Node.js Runtime
+            </span>
+            <span className="text-xs font-mono font-bold text-white">
+              {metrics?.nodeVersion || agentStatus?.nodeVersion || '--'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5 space-y-0.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-gray-500 block">
+              Last Verified Update
+            </span>
+            <span className="text-xs text-gray-300">
+              {metrics?.collectedAt
+                ? formatTimestamp(metrics.collectedAt)
+                : agentStatus?.lastHeartbeatAt
+                ? formatTimestamp(agentStatus.lastHeartbeatAt)
+                : 'Not yet verified'}
+            </span>
+          </div>
+        </div>
+
+        {/* Honest Disabled / Scope-Denied / Disconnected Notice */}
         {!isBackendConnected && (
           <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
               <WifiOff className="text-amber-400 shrink-0 mt-0.5" size={18} />
               <div className="space-y-1">
                 <p className="text-xs font-black uppercase tracking-wider text-amber-300">
-                  Module Safely Disabled Until Secure VPS Backend Is Connected
+                  {connectionState === 'scope_denied'
+                    ? 'Gateway Identity Verified — metrics:read Scope Required'
+                    : agentStatus?.revokedOrInvalid
+                    ? 'Gateway Client Token Rejected or Revoked'
+                    : 'Read-Only Telemetry Inactive Until AnOvA Core Gateway Is Authorized'}
                 </p>
                 <p className="text-xs text-gray-300 leading-relaxed">
                   {statusError ||
-                    'No simulated or fake server metrics are shown. All Start, Stop, and Restart actions remain locked until the authenticated VPS backend agent is installed and reachable.'}
+                    'No simulated or fake server metrics are shown. Configure a server-side VPS_GATEWAY_CLIENT_TOKEN with explicit metrics:read scope to activate read-only monitoring.'}
                 </p>
               </div>
             </div>
@@ -700,47 +880,55 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
           </div>
         )}
 
-        {/* Expandable Backend Integration Requirements Spec */}
+        {/* Expandable AnOvA Core Gateway Architecture Spec */}
         {showIntegrationGuide && (
           <div className="rounded-2xl border border-white/10 bg-black/40 p-4 md:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-black uppercase tracking-wider text-primary flex items-center gap-2">
                 <ShieldCheck size={15} />
-                Required Backend Endpoints & Security Architecture
+                AnOvA Core VPS Gateway Security Architecture
               </h3>
               <span className="text-[10px] text-gray-400 font-bold uppercase">
-                Integration Ready Interface
+                Strict Read-Only Boundary
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/5 space-y-2">
                 <p className="font-black text-white uppercase text-[11px] tracking-wider">
-                  API Routes Needed on App Server (/api/vps/*)
+                  Protected App Backend Routes (/api/vps/*)
                 </p>
                 <ul className="space-y-1 text-[11px] text-gray-300 font-mono">
+                  <li>POST {VPS_BACKEND_ENDPOINTS.session}</li>
+                  <li>POST {VPS_BACKEND_ENDPOINTS.sessionLogout}</li>
                   <li>GET {VPS_BACKEND_ENDPOINTS.status}</li>
-                  <li>GET {VPS_BACKEND_ENDPOINTS.metrics}</li>
-                  <li>GET {VPS_BACKEND_ENDPOINTS.containers}</li>
-                  <li>GET /api/vps/containers/:id</li>
-                  <li>GET /api/vps/containers/:id/logs?tail=150</li>
-                  <li>POST /api/vps/containers/:id/(start|stop|restart)</li>
-                  <li>GET {VPS_BACKEND_ENDPOINTS.services}</li>
-                  <li>POST /api/vps/services/:serviceKey/(start|stop|restart)</li>
+                  <li>POST {VPS_BACKEND_ENDPOINTS.agentCheck}</li>
+                  <li>GET {VPS_BACKEND_ENDPOINTS.metrics} (requires metrics:read)</li>
+                  <li>GET {VPS_BACKEND_ENDPOINTS.services} (requires metrics:read)</li>
                   <li>GET {VPS_BACKEND_ENDPOINTS.auditLogs}</li>
                 </ul>
               </div>
 
               <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/5 space-y-2">
                 <p className="font-black text-white uppercase text-[11px] tracking-wider">
-                  VPS Agent & Security Requirements
+                  Gateway & Least-Privilege Requirements
                 </p>
                 <ul className="space-y-1.5 text-[11px] text-gray-300 leading-relaxed">
-                  <li>• Run a private VPS agent bound to localhost/private VPN or mTLS tunnel (never expose `/var/run/docker.sock` to the public internet).</li>
-                  <li>• Store `VPS_AGENT_URL` and `VPS_AGENT_SHARED_SECRET` only in server-side `process.env` (never `VITE_*`).</li>
-                  <li>• Verify verified Super Admin session server-side on every `/api/vps/*` route before proxying to the VPS agent.</li>
-                  <li>• Enforce strict allowlist (`anivault-api`, `anivexa-api`, `anivault-tunnel`, `anivexa-tunnel`) with zero shell interpolation.</li>
-                  <li>• Persist every view/restart/start/stop attempt to an immutable server-side audit log.</li>
+                  <li>
+                    • Upstream Gateway: <span className="font-mono text-gray-200">https://agent.anova.cc.cd/gateway</span> over validated HTTPS/TLS (never HTTP or disabled cert checks).
+                  </li>
+                  <li>
+                    • Store <span className="font-mono text-gray-200">VPS_GATEWAY_URL</span> and <span className="font-mono text-gray-200">VPS_GATEWAY_CLIENT_TOKEN</span> only in server-side <span className="font-mono text-gray-200">process.env</span> (never browser code or <span className="font-mono text-gray-200">VITE_*</span>).
+                  </li>
+                  <li>
+                    • Master Secret is never used for Admin Panel telemetry and never exposed to browsers.
+                  </li>
+                  <li>
+                    • Dedicated <span className="font-mono text-gray-200">metrics:read</span> scope required; <span className="font-mono text-gray-200">identity</span>-only tokens are strictly rejected with HTTP 403.
+                  </li>
+                  <li>
+                    • Docker controls, PM2 mutations, shell access, and filesystem reads remain disabled (HTTP 403).
+                  </li>
                 </ul>
               </div>
             </div>
@@ -910,12 +1098,12 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
                 {formatUptime(metrics?.uptimeSeconds)}
               </p>
               <div className="text-[11px] text-gray-400 space-y-0.5">
-                <p>Host: {agentStatus?.hostname || '--'}</p>
-                <p>OS: {agentStatus?.os || '--'}</p>
+                <p>Agent: {agentStatus?.hostname || '--'}</p>
+                <p>Node.js: {metrics?.nodeVersion || agentStatus?.nodeVersion || '--'}</p>
               </div>
             </div>
 
-            {/* Docker Status & Containers */}
+            {/* Docker Status (Strictly Read-Only / Disabled) */}
             <div className="bg-[#0a0d14]/45 border border-white/5 rounded-2xl p-5 backdrop-blur-md space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-black uppercase tracking-wider text-gray-400">
@@ -924,27 +1112,10 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
                 <Container size={16} className="text-sky-400" />
               </div>
               <div className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    'px-2 py-0.5 rounded-md text-[10px] font-black uppercase border',
-                    metrics?.docker?.status === 'running'
-                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                      : metrics?.docker?.status === 'stopped'
-                      ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-                      : 'bg-white/5 border-white/10 text-gray-400'
-                  )}
-                >
-                  {metrics?.docker?.status ? metrics.docker.status : 'Unavailable'}
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase border bg-white/5 border-white/10 text-gray-400">
+                  Disabled (Read-Only)
                 </span>
-                <span className="text-[11px] text-gray-400">
-                  {metrics?.docker?.engineVersion
-                    ? /^\d/.test(metrics.docker.engineVersion)
-                      ? `v${metrics.docker.engineVersion}`
-                      : metrics.docker.engineVersion
-                    : agentStatus?.dockerVersion
-                    ? `v${agentStatus.dockerVersion}`
-                    : ''}
-                </span>
+                <span className="text-[11px] text-gray-500">No Docker socket access</span>
               </div>
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2">
@@ -1154,67 +1325,89 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
             );
           })}
         </div>
+        {/* Read-Only PM2 Process Status from Approved Gateway Telemetry */}
+        <div className="pt-2 border-t border-white/5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-black uppercase tracking-wider text-gray-300 flex items-center gap-2">
+              <Server size={14} className="text-primary" />
+              PM2 Process Status (Read-Only)
+            </h4>
+            <span className="text-[10px] font-mono text-gray-500">
+              {isBackendConnected && metrics?.pm2
+                ? `${metrics.pm2.length} process${metrics.pm2.length === 1 ? '' : 'es'}`
+                : 'Awaiting metrics:read'}
+            </span>
+          </div>
+
+          {!isBackendConnected ? (
+            <div className="rounded-xl border border-dashed border-white/10 bg-black/25 p-4 text-center text-xs text-gray-500">
+              PM2 process status is unavailable until AnOvA Core Gateway verifies{' '}
+              <span className="font-mono text-gray-400">metrics:read</span> authorization.
+            </div>
+          ) : !metrics?.pm2 || metrics.pm2.length === 0 ? (
+            <div className="rounded-xl border border-white/5 bg-black/25 p-4 text-center text-xs text-gray-400">
+              No PM2 processes reported in the latest Gateway telemetry payload.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {metrics.pm2.map((proc, idx) => {
+                const st = (proc.status || 'unknown').toLowerCase();
+                return (
+                  <div
+                    key={`${proc.name}-${proc.id ?? idx}`}
+                    className="rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white truncate">{proc.name}</p>
+                      <p className="text-[10px] font-mono text-gray-500">
+                        PM2 ID: {proc.id !== null ? proc.id : '--'}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        'px-2 py-0.5 rounded-md border text-[10px] font-black uppercase shrink-0',
+                        st === 'online'
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          : st === 'errored' || st === 'stopped'
+                          ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                          : 'bg-white/5 border-white/10 text-gray-400'
+                      )}
+                    >
+                      {proc.status}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 3. Docker Container Management */}
+      {/* 3. Docker Container Management (Strictly Read-Only / Disabled) */}
       <div className="bg-[#0a0d14]/45 border border-white/5 rounded-2xl p-5 md:p-6 backdrop-blur-md space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm md:text-base font-black text-white uppercase tracking-wider flex items-center gap-2">
               <Container size={17} className="text-primary" />
               Docker Container Management
+              <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-black uppercase text-gray-400">
+                Disabled
+              </span>
             </h3>
             <p className="text-xs text-gray-400 mt-0.5">
-              Inspect containers, view read-only logs, and perform guarded lifecycle actions.
+              Docker container inspection, logs, and lifecycle controls remain intentionally disabled in read-only Gateway mode.
             </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative">
-              <Search
-                size={14}
-                className="text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              />
-              <input
-                type="text"
-                value={containerSearch}
-                onChange={(e) => setContainerSearch(e.target.value)}
-                placeholder="Search name, ID, image..."
-                className="w-full sm:w-56 pl-9 pr-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary/50"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {(['all', 'running', 'stopped', 'issues'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setContainerFilter(tab)}
-                  className={cn(
-                    'px-3 py-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap',
-                    containerFilter === tab
-                      ? 'bg-primary/15 border-primary/40 text-primary'
-                      : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
-                  )}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
           </div>
         </div>
 
-        {!isBackendConnected || isReadOnlyAgent ? (
+        {isDockerDisabled || !isBackendConnected || isReadOnlyAgent ? (
           <div className="rounded-2xl border border-dashed border-white/10 bg-black/25 p-8 text-center space-y-2">
             <Container className="mx-auto text-gray-600" size={28} />
             <p className="text-xs font-black uppercase tracking-wider text-gray-300">
-              {isReadOnlyAgent
-                ? 'Docker Controls Disabled (Read-Only Monitoring Mode)'
-                : 'Container Inventory Unavailable'}
+              Docker Management Disabled (Read-Only Mode)
             </p>
             <p className="text-xs text-gray-500 max-w-md mx-auto">
-              {isReadOnlyAgent
-                ? 'Connected to the read-only VPS monitoring agent (/health & /metrics). Docker socket inspection, logs, and Start / Stop / Restart / Delete controls remain disabled.'
-                : 'Connect the secure VPS backend agent to list Docker containers, inspect resource metrics, stream logs, and execute Start / Stop / Restart commands.'}
+              AnOvA Core Gateway enforces least-privilege read-only monitoring (<span className="font-mono text-gray-400">metrics:read</span>). Docker socket inspection, logs, exec, start, stop, restart, and delete actions are blocked server-side (HTTP 403).
             </p>
           </div>
         ) : filteredContainers.length === 0 ? (
@@ -1412,23 +1605,23 @@ export function AdminVpsManager(_props: AdminVpsManagerProps) {
           <ul className="space-y-2 text-[11px] text-gray-300">
             <li className="flex items-start gap-2">
               <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>Super Admin role enforced on UI and backend proxy</span>
+              <span>Firebase Super Admin verified with server-side HttpOnly session &amp; CSRF</span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>Docker socket never exposed to public internet</span>
+              <span>Separate least-privilege metrics:read scope enforced on Gateway telemetry</span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>Zero SSH keys, bot tokens, or secrets stored in client</span>
+              <span>Zero Master Secrets or Gateway tokens in browser JS, HTML, or storage</span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>No arbitrary shell execution; allowlisted lifecycle routes only</span>
+              <span>HTTPS with TLS certificate validation enforced on Gateway calls</span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>Confirmation dialog required before Stop / Restart</span>
+              <span>Docker, PM2 mutations, shell, and filesystem access strictly disabled</span>
             </li>
           </ul>
         </div>

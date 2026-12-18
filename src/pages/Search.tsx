@@ -3,7 +3,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { buildAnimeDetailRoute } from '../lib/animeNavigation';
-import { extractTitleMetadata } from '../lib/animeMatch';
+import { extractTitleMetadata, normalizeAnimeFormat } from '../lib/animeMatch';
+import { searchZanixAnime, mapZanixSummaryToAnime } from '../lib/zanixApi';
 import { AnimeCard } from '../components/AnimeCard';
 import { RealLoaderOverlay } from '../components/RealLoaderOverlay';
 import { Search as SearchIcon, X, SlidersHorizontal, ArrowLeft, ArrowRight, Grid, Calendar, Film, CheckCircle2, Volume2, ArrowUpDown, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
@@ -176,10 +177,29 @@ export function Search() {
     setSuggestionsLoading(true);
 
     const timer = setTimeout(() => {
-      api.suggestions(q, ctrl.signal)
-        .then((sugg) => {
+      Promise.all([
+        api.suggestions(q, ctrl.signal).catch(() => []),
+        searchZanixAnime(q, 1, ctrl.signal).catch(() => null),
+      ])
+        .then(([sugg, zanixRes]) => {
           if (ctrl.signal.aborted || seq !== suggestionsSeqRef.current) return;
-          setSuggestions(Array.isArray(sugg) ? sugg : []);
+          const baseList = Array.isArray(sugg) ? [...sugg] : [];
+          const zanixList =
+            zanixRes?.success && Array.isArray(zanixRes.results)
+              ? zanixRes.results.slice(0, 6).map(mapZanixSummaryToAnime)
+              : [];
+          const seenKeys = new Set<string>(
+            baseList.map((item: any) =>
+              extractTitleMetadata(String(item?.title || ''), item?.type || item?.format).coreNormalized
+            ).filter(Boolean)
+          );
+          for (const z of zanixList) {
+            const zKey = extractTitleMetadata(String(z.title || ''), z.type || z.format).coreNormalized;
+            if (zKey && seenKeys.has(zKey)) continue;
+            if (zKey) seenKeys.add(zKey);
+            baseList.push(z);
+          }
+          setSuggestions(baseList.slice(0, 10));
           setSuggestionsLoading(false);
         })
         .catch(() => {
@@ -262,17 +282,27 @@ export function Search() {
           }
         }
         
-        // Search API with distinct keyword and category filters + abort signal
-        let res = await api.search(searchKeyword, page, {
-          type: filterType,
-          status: selectedStatus,
-          season: filterSeason,
-          year: filterYear,
-          genre: currentGenre || undefined,
-          language: selectedLanguage || undefined,
-          sort: selectedSort,
-          signal: controller.signal,
-        });
+        // Search existing providers AND Zanix in parallel when a keyword is entered
+        const shouldQueryZanix = Boolean(
+          searchKeyword &&
+            (!selectedLanguage || selectedLanguage === 'SUB' || selectedLanguage === 'DUB')
+        );
+        const [primaryRes, zanixSearchRes] = await Promise.all([
+          api.search(searchKeyword, page, {
+            type: filterType,
+            status: selectedStatus,
+            season: filterSeason,
+            year: filterYear,
+            genre: currentGenre || undefined,
+            language: selectedLanguage || undefined,
+            sort: selectedSort,
+            signal: controller.signal,
+          }),
+          shouldQueryZanix
+            ? searchZanixAnime(searchKeyword, page, controller.signal).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        let res = primaryRes;
 
         // Safety retry check once if database/network hiccupped on default parameters
         const isDefaultParams = (!searchKeyword || searchKeyword.toLowerCase() === 'all' || searchKeyword === '') && (!currentGenre && !filterType && !selectedStatus && !filterSeason && !filterYear && !selectedLanguage);
@@ -291,8 +321,27 @@ export function Search() {
 
         if (controller.signal.aborted || seq !== searchSeqRef.current) return;
 
-        if (res) {
-          let items = res.data || [];
+        if (res || (zanixSearchRes?.success && zanixSearchRes.results.length > 0)) {
+          const zanixMapped =
+            zanixSearchRes?.success && Array.isArray(zanixSearchRes.results)
+              ? zanixSearchRes.results
+                  .map(mapZanixSummaryToAnime)
+                  .filter((z) => {
+                    if (filterType) {
+                      const reqFmt = normalizeAnimeFormat(filterType) || filterType.toUpperCase();
+                      const zFmt = normalizeAnimeFormat(z.format || z.type) || String(z.format || z.type || 'TV').toUpperCase();
+                      if (reqFmt === 'TV') {
+                        if (zFmt !== 'TV') return false;
+                      } else if (zFmt !== reqFmt) {
+                        return false;
+                      }
+                    }
+                    if (selectedLanguage === 'SUB' && !z.subAvailable) return false;
+                    if (selectedLanguage === 'DUB' && !z.dubAvailable) return false;
+                    return true;
+                  })
+              : [];
+          let items = [...(res?.data || []), ...zanixMapped];
 
           // Client-side Language Filtering (never drop AniList/directory cards when dubAvailable is unknown)
           if (selectedLanguage === 'SUB') {
@@ -364,15 +413,32 @@ export function Search() {
             if (existingIdx < 0 && baseKey && byBaseKey.has(baseKey)) {
               const candIdx = byBaseKey.get(baseKey)!;
               const candItem = uniqueItems[candIdx];
+              const itAl = Number(it.anilistId || it.al_id || 0) || 0;
+              const candAl = Number(candItem?.anilistId || candItem?.al_id || 0) || 0;
+              const itMal = Number(it.malId || it.mal_id || 0) || 0;
+              const candMal = Number(candItem?.malId || candItem?.mal_id || 0) || 0;
+              // Never merge entries with conflicting canonical AniList or MAL IDs
+              const hasIdConflict = (itAl && candAl && itAl !== candAl) || (itMal && candMal && itMal !== candMal);
               const itIsStub = !(it.anilistId || it.malId) && !(it.season_year || it.year);
               const candIsStub = candItem && !(candItem.anilistId || candItem.malId) && !(candItem.season_year || candItem.year);
-              if (candItem && (itIsStub || candIsStub || canonicalKey === `${baseKey}::`)) {
+              if (!hasIdConflict && candItem && (itIsStub || candIsStub || canonicalKey === `${baseKey}::`)) {
                 existingIdx = candIdx;
               }
             }
 
             if (existingIdx >= 0) {
               const prev = uniqueItems[existingIdx];
+              const prevAl = Number(prev.anilistId || prev.al_id || 0) || 0;
+              const itAl = Number(it.anilistId || it.al_id || 0) || 0;
+              const prevMal = Number(prev.malId || prev.mal_id || 0) || 0;
+              const itMal = Number(it.malId || it.mal_id || 0) || 0;
+              if ((prevAl && itAl && prevAl !== itAl) || (prevMal && itMal && prevMal !== itMal)) {
+                const newIdx = uniqueItems.length;
+                byId.set(normId, newIdx);
+                if (alFmtKey) byAlFmt.set(alFmtKey, newIdx);
+                uniqueItems.push(it);
+                continue;
+              }
               const preferNew =
                 (!hasValidImg(prev.poster) && hasValidImg(it.poster)) ||
                 (!(prev.anilistId || prev.malId) && Boolean(it.anilistId || it.malId));
@@ -399,6 +465,8 @@ export function Search() {
                 ...primary,
                 anilistId: primary.anilistId || secondary.anilistId,
                 malId: primary.malId || secondary.malId,
+                zanixId: primary.zanixId || secondary.zanixId,
+                zanixSlug: primary.zanixSlug || secondary.zanixSlug,
                 englishTitle: primary.englishTitle || secondary.englishTitle,
                 romajiTitle: primary.romajiTitle || secondary.romajiTitle,
                 japaneseTitle: primary.japaneseTitle || secondary.japaneseTitle,
@@ -414,7 +482,9 @@ export function Search() {
                 episodes: primary.episodes || secondary.episodes,
                 subAvailable: primary.subAvailable === true || secondary.subAvailable === true ? true : primary.subAvailable ?? secondary.subAvailable,
                 dubAvailable: primary.dubAvailable === true || secondary.dubAvailable === true ? true : primary.dubAvailable ?? secondary.dubAvailable,
-                dub_count: Math.max(Number(prev.dub_count || 0), Number(it.dub_count || 0)) || undefined,
+                subCount: Math.max(Number(prev.subCount || 0), Number(it.subCount || 0)) || undefined,
+                dubCount: Math.max(Number(prev.dubCount || 0), Number(it.dubCount || 0)) || undefined,
+                dub_count: Math.max(Number(prev.dub_count || 0), Number(it.dub_count || 0), Number(prev.dubCount || 0), Number(it.dubCount || 0)) || undefined,
               };
               continue;
             }
@@ -636,7 +706,14 @@ export function Search() {
               <div className="max-h-80 overflow-y-auto divide-y divide-purple-500/10">
                 {suggestions.map((s: any, i) => {
                   const rawType = String(s.format || s.type || 'TV').toUpperCase();
-                  const badgeType = rawType === 'SERIES' ? 'TV' : (['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].includes(rawType) ? rawType : 'TV');
+                  const badgeType =
+                    rawType === 'SERIES'
+                      ? 'TV'
+                      : rawType === 'TV_SHORT'
+                      ? 'SHORT'
+                      : ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(rawType)
+                      ? rawType
+                      : 'TV';
                   const hasSub = s.subAvailable === true || s.sub === true || Number(s.subCount) > 0 || Number(s.episodes?.sub) > 0;
                   const hasDub = Boolean(s.dubAvailable === true || s.dub === true || Number(s.dub_count) > 0 || Number(s.dubCount) > 0 || Number(s.episodes?.dub) > 0);
                   const trackLabel = hasSub && hasDub ? 'SUB / DUB' : hasDub ? 'DUB' : hasSub ? 'SUB' : '';
@@ -843,10 +920,12 @@ export function Search() {
               >
                 <option value="">ALL TYPES</option>
                 <option value="TV">TV SERIES</option>
-                <option value="MOVIE">MOVIE</option>
+                <option value="TV_SHORT">SHORT ANIME</option>
+                <option value="MOVIE">ANIME MOVIE</option>
                 <option value="OVA">OVA</option>
-                <option value="ONA">ONA</option>
+                <option value="ONA">ONA / WEB</option>
                 <option value="SPECIAL">SPECIAL</option>
+                <option value="MUSIC">MUSIC</option>
               </select>
             </div>
 

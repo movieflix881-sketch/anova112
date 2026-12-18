@@ -1,14 +1,18 @@
-import { getAuthSessionSnapshot, getFirebaseIdToken } from './authSession';
+import {
+  getAuthSessionSnapshot,
+  getFirebaseIdToken,
+  registerAuthLogoutCleanup,
+} from './authSession';
 
 /**
- * AnOvA – Secure VPS & Docker Agent Integration Interface
+ * AnOvA Core — Secure VPS Gateway Client Interface
  *
  * Frontend contract and fail-closed client for the protected VPS backend proxy (/api/vps/*).
- * - Uses verified Firebase ID tokens (Bearer) retrieved dynamically from Firebase Auth SDK memory.
- * - Never trusts localStorage roles or sends X-Admin-Email / X-Admin-Role headers.
- * - Never exposes SSH keys, Docker socket paths, API tokens, or secrets in client bundles.
- * - Never permits arbitrary shell command input; only strictly allowlisted actions and service keys.
- * - Never fabricates live telemetry when the VPS backend agent is unconfigured or disconnected.
+ * - Establishes a server-side HttpOnly Admin session with in-memory CSRF protection.
+ * - Immediately terminates the server-side VPS session on Admin logout.
+ * - Never stores Gateway credentials, Master Secrets, or CSRF tokens in localStorage/sessionStorage.
+ * - Never exposes VPS_AGENT_SECRET or VPS_GATEWAY_CLIENT_TOKEN in client bundles.
+ * - Never fabricates live telemetry or pretends the Gateway is connected when unconfigured/revoked/scope-denied.
  */
 
 export type VpsBackendConnectionState =
@@ -16,6 +20,7 @@ export type VpsBackendConnectionState =
   | 'offline'
   | 'connected'
   | 'unauthorized'
+  | 'scope_denied'
   | 'error';
 
 export type AllowlistedLifecycleAction = 'start' | 'stop' | 'restart';
@@ -40,42 +45,61 @@ export const EXISTING_VPS_SERVICES: AllowlistedServiceDefinition[] = [
     label: 'Anivault API',
     category: 'API Service',
     description: 'Primary Anivault anime catalog, metadata, and stream extraction backend.',
-    supportedActions: ['start', 'stop', 'restart'],
+    supportedActions: [],
   },
   {
     key: 'anivexa-api',
     label: 'Anivexa API',
     category: 'API Service',
     description: 'Secondary Anivexa provider and fallback dub/stream resolver service.',
-    supportedActions: ['start', 'stop', 'restart'],
+    supportedActions: [],
   },
   {
     key: 'anivault-tunnel',
     label: 'Anivault Cloudflare Tunnel',
     category: 'Cloudflare Tunnel',
     description: 'Encrypted cloudflared ingress tunnel routing public traffic to Anivault API.',
-    supportedActions: ['start', 'stop', 'restart'],
+    supportedActions: [],
   },
   {
     key: 'anivexa-tunnel',
     label: 'Anivexa Cloudflare Tunnel',
     category: 'Cloudflare Tunnel',
     description: 'Encrypted cloudflared ingress tunnel routing public traffic to Anivexa API.',
-    supportedActions: ['start', 'stop', 'restart'],
+    supportedActions: [],
   },
 ];
+
+export interface VpsPm2Process {
+  id: number | null;
+  name: string;
+  status: string;
+}
 
 export interface VpsAgentStatusResponse {
   configured: boolean;
   connected: boolean;
+  gatewayUrl?: string;
+  gatewayReachable?: boolean;
+  authenticated?: boolean;
+  revokedOrInvalid?: boolean;
+  clientId?: string | null;
+  clientName?: string | null;
+  scopes?: string[];
+  requiredScope?: string;
+  metricsAuthorized?: boolean;
+  sessionActive?: boolean;
   readOnly?: boolean;
+  dockerDisabled?: boolean;
   temporaryTunnel?: boolean;
   agentVersion?: string;
   hostname?: string;
   os?: string;
+  nodeVersion?: string | null;
   dockerAvailable?: boolean;
   dockerVersion?: string;
   lastHeartbeatAt?: string;
+  code?: string;
   message?: string;
 }
 
@@ -116,6 +140,8 @@ export interface VpsResourceMetrics {
     };
   };
   uptimeSeconds: number;
+  nodeVersion?: string;
+  pm2?: VpsPm2Process[];
   docker: {
     status: 'running' | 'stopped' | 'degraded' | 'unavailable';
     engineVersion?: string;
@@ -187,7 +213,7 @@ export interface VpsAuditLogEntry {
   actorUid?: string;
   actorEmail: string;
   actorRole: string;
-  targetType: 'container' | 'service' | 'agent';
+  targetType: 'container' | 'service' | 'agent' | 'session';
   targetId: string;
   targetName: string;
   action: AllowlistedLifecycleAction | 'view_logs' | 'inspect' | string;
@@ -200,6 +226,7 @@ export interface VpsApiResult<T> {
   connectionState: VpsBackendConnectionState;
   data: T | null;
   error?: string;
+  code?: string;
   httpStatus?: number;
 }
 
@@ -209,7 +236,16 @@ export interface VpsAuthContext {
   role: 'super_admin';
 }
 
+export interface VpsSessionInfo {
+  authenticated: boolean;
+  uid: string;
+  email: string;
+  expiresAt: string;
+}
+
 export const VPS_BACKEND_ENDPOINTS = {
+  session: '/api/vps/session',
+  sessionLogout: '/api/vps/session/logout',
   status: '/api/vps/status',
   agentCheck: '/api/vps/agent/check',
   metrics: '/api/vps/metrics',
@@ -230,6 +266,17 @@ const ALLOWLISTED_SERVICE_KEYS = new Set<AllowlistedServiceKey>(
   EXISTING_VPS_SERVICES.map((s) => s.key)
 );
 const ALLOWLISTED_ACTIONS = new Set<AllowlistedLifecycleAction>(['start', 'stop', 'restart']);
+
+// Strictly in-memory CSRF token and session state — NEVER written to localStorage or sessionStorage.
+let activeCsrfToken: string | null = null;
+let activeSessionActive = false;
+
+export function getVpsClientSessionState(): { sessionActive: boolean; hasCsrfToken: boolean } {
+  return {
+    sessionActive: activeSessionActive,
+    hasCsrfToken: Boolean(activeCsrfToken),
+  };
+}
 
 export function isValidContainerId(id: string): boolean {
   return typeof id === 'string' && SAFE_CONTAINER_ID_REGEX.test(id.trim());
@@ -259,6 +306,137 @@ export function getSuperAdminAuthContext(): VpsAuthContext | null {
   };
 }
 
+/**
+ * Establishes an HttpOnly server-side Admin VPS session and stores the paired CSRF token
+ * strictly in JS memory.
+ */
+export async function establishVpsAdminSession(
+  auth: VpsAuthContext | null
+): Promise<VpsApiResult<VpsSessionInfo>> {
+  if (!auth || auth.role !== 'super_admin' || !auth.uid) {
+    activeCsrfToken = null;
+    activeSessionActive = false;
+    return {
+      ok: false,
+      connectionState: 'unauthorized',
+      data: null,
+      error: 'Server-verified Firebase Super Admin authentication is required.',
+      httpStatus: 401,
+    };
+  }
+
+  const firebaseToken = await getFirebaseIdToken(false);
+  if (!firebaseToken) {
+    activeCsrfToken = null;
+    activeSessionActive = false;
+    return {
+      ok: false,
+      connectionState: 'unauthorized',
+      data: null,
+      error: 'Active Firebase ID token is unavailable.',
+      httpStatus: 401,
+    };
+  }
+
+  try {
+    const res = await fetch(VPS_BACKEND_ENDPOINTS.session, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${firebaseToken}`,
+        'X-Requested-With': 'AnOvA-Admin-VPS',
+      },
+    });
+
+    const rawText = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok || !parsed?.success || !parsed?.data?.csrfToken) {
+      activeCsrfToken = null;
+      activeSessionActive = false;
+      return {
+        ok: false,
+        connectionState: res.status === 401 || res.status === 403 ? 'unauthorized' : 'error',
+        data: null,
+        code: parsed?.code,
+        error: parsed?.error || `Failed to establish Admin VPS session (HTTP ${res.status}).`,
+        httpStatus: res.status,
+      };
+    }
+
+    activeCsrfToken = String(parsed.data.csrfToken);
+    activeSessionActive = true;
+
+    return {
+      ok: true,
+      connectionState: 'connected',
+      data: {
+        authenticated: true,
+        uid: String(parsed.data.uid || auth.uid),
+        email: String(parsed.data.email || auth.email),
+        expiresAt: String(parsed.data.expiresAt || ''),
+      },
+      httpStatus: res.status,
+    };
+  } catch (err: any) {
+    activeCsrfToken = null;
+    activeSessionActive = false;
+    return {
+      ok: false,
+      connectionState: 'offline',
+      data: null,
+      error: err?.message || 'Unable to establish Admin VPS session.',
+    };
+  }
+}
+
+/**
+ * Terminates the server-side Admin VPS session and clears the HttpOnly cookie + in-memory CSRF token.
+ * Automatically hooked into Firebase Admin logout.
+ */
+export async function terminateVpsAdminSession(): Promise<void> {
+  const csrf = activeCsrfToken;
+  const hadSession = activeSessionActive || Boolean(csrf);
+
+  try {
+    if (!hadSession) return;
+    const firebaseToken = await getFirebaseIdToken(false).catch(() => null);
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Requested-With': 'AnOvA-Admin-VPS',
+    };
+    if (csrf) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+    if (firebaseToken) {
+      headers.Authorization = `Bearer ${firebaseToken}`;
+    }
+
+    await fetch(VPS_BACKEND_ENDPOINTS.sessionLogout, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+    }).catch(() => {});
+  } finally {
+    activeCsrfToken = null;
+    activeSessionActive = false;
+  }
+}
+
+// Automatically terminate VPS server session whenever the Admin logs out
+registerAuthLogoutCleanup(() => terminateVpsAdminSession());
+
+function isStateChangingMethod(method?: string): boolean {
+  const upper = (method || 'GET').toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
+}
+
 async function safeVpsFetch<T>(
   url: string,
   auth: VpsAuthContext | null,
@@ -274,8 +452,13 @@ async function safeVpsFetch<T>(
     };
   }
 
+  const method = (options.method || 'GET').toUpperCase();
+  if (isStateChangingMethod(method) && !activeCsrfToken) {
+    await establishVpsAdminSession(auth);
+  }
+
   const firebaseToken = await getFirebaseIdToken(false);
-  if (!firebaseToken) {
+  if (!firebaseToken && !activeSessionActive) {
     return {
       ok: false,
       connectionState: 'unauthorized',
@@ -288,13 +471,17 @@ async function safeVpsFetch<T>(
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      Authorization: `Bearer ${firebaseToken}`,
       'X-Requested-With': 'AnOvA-Admin-VPS',
+      ...(firebaseToken ? { Authorization: `Bearer ${firebaseToken}` } : {}),
+      ...(isStateChangingMethod(method) && activeCsrfToken
+        ? { 'X-CSRF-Token': activeCsrfToken }
+        : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     };
 
     const res = await fetch(url, {
       ...options,
+      method,
       credentials: 'same-origin',
       headers: {
         ...headers,
@@ -320,7 +507,9 @@ async function safeVpsFetch<T>(
       }
     }
 
-    // If the SPA fallback returned HTML or route returned 404/501, backend endpoints are not installed yet
+    const payload = (parsed?.data !== undefined ? parsed.data : null) as T | null;
+    const code = typeof parsed?.code === 'string' ? parsed.code : undefined;
+
     if (
       res.status === 404 ||
       res.status === 501 ||
@@ -330,16 +519,35 @@ async function safeVpsFetch<T>(
         ok: false,
         connectionState: 'unconfigured',
         data: null,
+        code,
         error: 'VPS backend integration endpoints are not installed on the server yet.',
         httpStatus: res.status,
       };
     }
 
+    if (res.status === 403 && code === 'SCOPE_MISSING_METRICS_READ') {
+      return {
+        ok: false,
+        connectionState: 'scope_denied',
+        data: payload,
+        code,
+        error:
+          parsed?.error ||
+          'Gateway credential has identity scope only. Explicit metrics:read scope is required.',
+        httpStatus: res.status,
+      };
+    }
+
     if (res.status === 401 || res.status === 403) {
+      if (res.status === 401 && code !== 'TOKEN_INVALID_OR_REVOKED') {
+        activeSessionActive = false;
+        activeCsrfToken = null;
+      }
       return {
         ok: false,
         connectionState: 'unauthorized',
-        data: null,
+        data: payload,
+        code,
         error: parsed?.error || 'Server rejected authorization for VPS management.',
         httpStatus: res.status,
       };
@@ -349,8 +557,11 @@ async function safeVpsFetch<T>(
       return {
         ok: false,
         connectionState: 'unconfigured',
-        data: null,
-        error: parsed?.error || 'Secure VPS backend agent is disabled until configured.',
+        data: payload,
+        code,
+        error:
+          parsed?.error ||
+          'AnOvA Core Gateway client credential (VPS_GATEWAY_CLIENT_TOKEN) is not configured on the server.',
         httpStatus: res.status,
       };
     }
@@ -359,8 +570,9 @@ async function safeVpsFetch<T>(
       return {
         ok: false,
         connectionState: 'offline',
-        data: null,
-        error: parsed?.error || 'VPS backend agent is currently unreachable.',
+        data: payload,
+        code,
+        error: parsed?.error || 'AnOvA Core Gateway is currently unreachable.',
         httpStatus: res.status,
       };
     }
@@ -369,17 +581,19 @@ async function safeVpsFetch<T>(
       return {
         ok: false,
         connectionState: 'error',
-        data: null,
+        data: payload,
+        code,
         error: parsed?.error || `VPS endpoint returned HTTP ${res.status}`,
         httpStatus: res.status,
       };
     }
 
-    const payload = (parsed?.data !== undefined ? parsed.data : parsed) as T;
+    const okPayload = (parsed?.data !== undefined ? parsed.data : parsed) as T;
     return {
       ok: true,
       connectionState: 'connected',
-      data: payload,
+      data: okPayload,
+      code,
       httpStatus: res.status,
     };
   } catch (err: any) {
@@ -392,17 +606,41 @@ async function safeVpsFetch<T>(
   }
 }
 
-export async function getVpsStatus(
-  auth: VpsAuthContext | null
-): Promise<VpsApiResult<VpsAgentStatusResponse>> {
-  const result = await safeVpsFetch<VpsAgentStatusResponse>(VPS_BACKEND_ENDPOINTS.status, auth);
+function normalizeStatusResult(
+  result: VpsApiResult<VpsAgentStatusResponse>
+): VpsApiResult<VpsAgentStatusResponse> {
   if (result.ok && result.data) {
     if (!result.data.configured) {
       return {
         ok: false,
         connectionState: 'unconfigured',
         data: result.data,
-        error: result.data.message || 'VPS backend agent is disabled until configured.',
+        code: result.data.code,
+        error:
+          result.data.message ||
+          'AnOvA Core Gateway client credential is not configured on the server.',
+        httpStatus: result.httpStatus,
+      };
+    }
+    if (result.data.revokedOrInvalid) {
+      return {
+        ok: false,
+        connectionState: 'unauthorized',
+        data: result.data,
+        code: result.data.code,
+        error: result.data.message || 'Gateway client token was rejected or revoked.',
+        httpStatus: result.httpStatus,
+      };
+    }
+    if (result.data.authenticated && !result.data.metricsAuthorized) {
+      return {
+        ok: false,
+        connectionState: 'scope_denied',
+        data: result.data,
+        code: result.data.code || 'SCOPE_MISSING_METRICS_READ',
+        error:
+          result.data.message ||
+          'Gateway identity verified, but credential lacks explicit metrics:read scope.',
         httpStatus: result.httpStatus,
       };
     }
@@ -411,12 +649,31 @@ export async function getVpsStatus(
         ok: false,
         connectionState: 'offline',
         data: result.data,
-        error: result.data.message || 'VPS backend agent is configured but offline.',
+        code: result.data.code,
+        error: result.data.message || 'AnOvA Core Gateway is configured but offline.',
         httpStatus: result.httpStatus,
       };
     }
   }
   return result;
+}
+
+export async function getVpsStatus(
+  auth: VpsAuthContext | null
+): Promise<VpsApiResult<VpsAgentStatusResponse>> {
+  const result = await safeVpsFetch<VpsAgentStatusResponse>(VPS_BACKEND_ENDPOINTS.status, auth);
+  return normalizeStatusResult(result);
+}
+
+export async function checkVpsAgent(
+  auth: VpsAuthContext | null
+): Promise<VpsApiResult<VpsAgentStatusResponse>> {
+  const result = await safeVpsFetch<VpsAgentStatusResponse>(
+    VPS_BACKEND_ENDPOINTS.agentCheck,
+    auth,
+    { method: 'POST' }
+  );
+  return normalizeStatusResult(result);
 }
 
 export async function getVpsMetrics(

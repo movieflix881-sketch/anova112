@@ -111,7 +111,7 @@ const STOPWORDS = new Set([
   'tv',
 ]);
 
-export type NormalizedFormat = 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | 'TV' | null;
+export type NormalizedFormat = 'TV' | 'TV_SHORT' | 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | 'MUSIC' | null;
 
 export interface TitleMetadata {
   raw: string;
@@ -138,12 +138,15 @@ export function isPlaceholderTitle(title?: string | null): boolean {
 export function normalizeAnimeFormat(format?: string | null): NormalizedFormat {
   const f = String(format || '')
     .trim()
-    .toUpperCase();
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
   if (!f) return null;
   if (f === 'MOVIE' || f === 'FILM' || f.includes('MOVIE')) return 'MOVIE';
+  if (f === 'TV_SHORT' || f === 'SHORT' || f === 'SHORT_ANIME') return 'TV_SHORT';
   if (f === 'OVA') return 'OVA';
-  if (f === 'ONA') return 'ONA';
-  if (f === 'SPECIAL' || f === 'TV_SHORT') return 'SPECIAL';
+  if (f === 'ONA' || f === 'WEB' || f === 'WEB_ANIME') return 'ONA';
+  if (f === 'SPECIAL' || f === 'SPECIALS' || f === 'TV_SPECIAL') return 'SPECIAL';
+  if (f === 'MUSIC' || f === 'MUSIC_VIDEO' || f === 'MUSIC_ANIME' || f === 'PV' || f === 'CM') return 'MUSIC';
   if (f === 'TV' || f === 'SERIES' || f === 'ANIME') return 'TV';
   return null;
 }

@@ -1,20 +1,33 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Loader2,
+  RefreshCw,
   RotateCcw,
   Search,
+  ServerOff,
   X,
 } from 'lucide-react';
-import {
-  MOCK_MOVIES_AND_SERIES,
-  MOVIE_GENRES,
-  MOVIE_LANGUAGES,
-} from '../data/mockMovies';
+import { fetchMoviesHome, searchMoviesApi } from '../lib/movieApi';
 import type { MovieItem } from '../types';
-import { MovieArtwork } from './MovieArtwork';
 import { MovieCard } from './MovieCard';
+
+const SEARCH_LANGUAGES = ['English', 'Hindi', 'Japanese', 'Korean', 'Spanish', 'Tamil', 'Telugu'];
+const SEARCH_GENRES = [
+  'Action',
+  'Adventure',
+  'Comedy',
+  'Crime',
+  'Drama',
+  'Fantasy',
+  'Horror',
+  'Mystery',
+  'Sci-Fi',
+  'Thriller',
+];
 
 interface MovieSearchProps {
   mode: 'overlay' | 'page';
@@ -22,14 +35,13 @@ interface MovieSearchProps {
   onWatchNow?: (movie: MovieItem) => void;
 }
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 12;
 
 export const MovieSearch: React.FC<MovieSearchProps> = ({
   mode,
   onClose,
   onWatchNow,
 }) => {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [query, setQuery] = useState(() =>
@@ -52,9 +64,12 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
     mode === 'page' ? searchParams.get('genre') || 'all' : 'all'
   );
   const [page, setPage] = useState<number>(1);
-  const [showSuggestions, setShowSuggestions] = useState(false);
 
-  // Keep page filters synced with URL params when navigating from homepage sections
+  const [loading, setLoading] = useState(true);
+  const [configured, setConfigured] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [rawResults, setRawResults] = useState<MovieItem[]>([]);
+
   useEffect(() => {
     if (mode !== 'page') return;
     setQuery(searchParams.get('q') || '');
@@ -75,6 +90,46 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [mode, onClose]);
+
+  const fetchResults = useCallback(
+    async (qStr: string, typeFilter: 'all' | 'movie' | 'series') => {
+      setLoading(true);
+      setError(null);
+      const trimmed = qStr.trim();
+      if (trimmed) {
+        const res = await searchMoviesApi(trimmed, typeFilter, 1);
+        setConfigured(res.configured);
+        if (res.success) {
+          setRawResults(res.results);
+        } else {
+          setRawResults([]);
+          setError(res.error || 'Movie search failed.');
+        }
+      } else {
+        const res = await fetchMoviesHome();
+        setConfigured(res.configured);
+        if (res.success) {
+          const merged = new Map<string, MovieItem>();
+          for (const item of [...res.trending, ...res.movies, ...res.tvSeries]) {
+            if (!merged.has(item.id)) merged.set(item.id, item);
+          }
+          setRawResults(Array.from(merged.values()));
+        } else {
+          setRawResults([]);
+          setError(res.error || 'AnOvA Movie API is currently unavailable.');
+        }
+      }
+      setLoading(false);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchResults(query, mediaType);
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [query, mediaType, fetchResults]);
 
   const updatePageParams = (updates: {
     q?: string;
@@ -105,18 +160,8 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
     setSearchParams(next, { replace: true });
   };
 
-  const suggestions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return MOCK_MOVIES_AND_SERIES.slice(0, 5);
-    return MOCK_MOVIES_AND_SERIES.filter((m) => {
-      const hay = `${m.title} ${m.director} ${m.cast.join(' ')} ${m.genres.join(' ')} ${m.franchise || ''}`.toLowerCase();
-      return hay.includes(q);
-    }).slice(0, 5);
-  }, [query]);
-
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return MOCK_MOVIES_AND_SERIES.filter((m) => {
+    return rawResults.filter((m) => {
       if (mediaType !== 'all' && m.mediaType !== mediaType) return false;
       if (genre !== 'all' && !m.genres.some((g) => g.toLowerCase() === genre.toLowerCase())) {
         return false;
@@ -130,13 +175,9 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
           m.audioVariants.some((v) => v.language.toLowerCase() === langLow);
         if (!matchesLang) return false;
       }
-      if (q) {
-        const hay = `${m.title} ${m.description} ${m.director} ${m.cast.join(' ')} ${m.genres.join(' ')} ${m.franchise || ''} ${m.audioVariants.map((v) => v.language).join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
-  }, [query, mediaType, genre, audioMode, language]);
+  }, [rawResults, mediaType, genre, audioMode, language]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -156,7 +197,6 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
 
   const content = (
     <div className="space-y-6">
-      {/* Header & Input */}
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -164,7 +204,7 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
               Search Movies &amp; TV Series
             </h1>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Filter by format, dubbed or original audio language, and genre
+              Live search across AnOvA Movie API — filter Movies vs TV Series, language, and genre
             </p>
           </div>
           {mode === 'overlay' && onClose && (
@@ -179,80 +219,37 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
           )}
         </div>
 
-        <div className="relative">
-          <div className="flex items-center gap-3 px-4 h-12 sm:h-13 rounded-xl bg-[#091227] border border-white/15 focus-within:border-sky-400 transition-colors">
+        <div className="flex items-center gap-3 px-4 h-12 sm:h-13 rounded-xl bg-[#091227] border border-white/15 focus-within:border-sky-400 transition-colors">
+          {loading ? (
+            <Loader2 size={18} className="text-sky-400 animate-spin shrink-0" />
+          ) : (
             <Search size={18} className="text-sky-400 shrink-0" />
-            <input
-              type="text"
-              value={query}
-              autoFocus={mode === 'overlay'}
-              onFocus={() => setShowSuggestions(true)}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 160)}
-              onChange={(e) => {
-                setQuery(e.target.value);
+          )}
+          <input
+            type="text"
+            value={query}
+            autoFocus={mode === 'overlay'}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+              updatePageParams({ q: e.target.value });
+            }}
+            placeholder="Search Movies or TV Series..."
+            className="w-full bg-transparent text-sm sm:text-base text-white placeholder:text-slate-500 focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
                 setPage(1);
-                updatePageParams({ q: e.target.value });
+                updatePageParams({ q: '' });
               }}
-              placeholder="Search titles, directors, actors, franchises, or languages..."
-              className="w-full bg-transparent text-sm sm:text-base text-white placeholder:text-slate-500 focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setPage(1);
-                  updatePageParams({ q: '' });
-                }}
-                aria-label="Clear search query"
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
-
-          {/* Live Suggestions Dropdown */}
-          {showSuggestions && suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 mt-2 rounded-xl bg-[#081024]/98 backdrop-blur-xl border border-white/15 shadow-2xl overflow-hidden z-30">
-              <div className="px-3.5 py-2 border-b border-white/[0.08] text-[11px] font-medium text-slate-400">
-                {query.trim() ? 'Matching Titles' : 'Suggested Searches'}
-              </div>
-              <div className="divide-y divide-white/[0.06]">
-                {suggestions.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setShowSuggestions(false);
-                      onClose?.();
-                      navigate(`/movies/${item.id}`);
-                    }}
-                    className="w-full px-3.5 py-2.5 hover:bg-white/[0.06] flex items-center gap-3 text-left cursor-pointer transition-colors"
-                  >
-                    <div className="w-9 h-12 rounded-md overflow-hidden shrink-0 bg-[#050a18]">
-                      <MovieArtwork
-                        src={item.posterImage}
-                        alt={item.title}
-                        title={item.title}
-                        theme={item.artworkTheme}
-                        className="w-full h-full"
-                        showTitleInFallback={false}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-white truncate">
-                        {item.title}
-                      </p>
-                      <p className="text-xs text-slate-400 truncate">
-                        {item.year} · {item.mediaType === 'series' ? 'TV Series' : 'Movie'} · {item.genres.slice(0, 2).join(', ')}
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
+              aria-label="Clear search query"
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X size={16} />
+            </button>
           )}
         </div>
       </div>
@@ -260,7 +257,6 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
       {/* Filters Toolbar */}
       <div className="p-4 rounded-xl bg-[#070d1f]/85 border border-white/[0.08] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Movie vs Series segmented switch */}
           <div className="inline-flex items-center p-1 rounded-lg bg-white/[0.05] border border-white/10">
             {([
               { id: 'all', label: 'All Titles' },
@@ -286,7 +282,6 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
             ))}
           </div>
 
-          {/* Audio mode segmented switch */}
           <div className="inline-flex items-center p-1 rounded-lg bg-white/[0.05] border border-white/10">
             {([
               { id: 'all', label: 'All Audio' },
@@ -322,12 +317,11 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
           </button>
         </div>
 
-        {/* Language & Genre Filters */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/[0.06]">
           <div className="space-y-2">
             <span className="text-xs font-medium text-slate-400 block">Language</span>
             <div className="flex flex-wrap gap-1.5">
-              {['all', ...MOVIE_LANGUAGES].map((langOpt) => {
+              {['all', ...SEARCH_LANGUAGES].map((langOpt) => {
                 const active = language.toLowerCase() === langOpt.toLowerCase();
                 return (
                   <button
@@ -354,7 +348,7 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
           <div className="space-y-2">
             <span className="text-xs font-medium text-slate-400 block">Genre</span>
             <div className="flex flex-wrap gap-1.5">
-              {['all', ...MOVIE_GENRES].map((gOpt) => {
+              {['all', ...SEARCH_GENRES].map((gOpt) => {
                 const active = genre.toLowerCase() === gOpt.toLowerCase();
                 return (
                   <button
@@ -383,7 +377,9 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
       {/* Results Summary */}
       <div className="flex items-center justify-between gap-4 text-xs text-slate-400 tabular-nums">
         <span>
-          Showing {paginated.length} of {filtered.length} matching titles
+          {loading
+            ? 'Searching AnOvA Movie API...'
+            : `Showing ${paginated.length} of ${filtered.length} live results`}
         </span>
         {mode === 'overlay' && (
           <Link
@@ -396,8 +392,46 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
         )}
       </div>
 
-      {/* Results Grid */}
-      {paginated.length > 0 ? (
+      {/* Results / Offline / Loading States */}
+      {loading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 sm:gap-5">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div
+              key={i}
+              className="aspect-[2/3] rounded-xl bg-white/[0.04] border border-white/10 animate-pulse"
+            />
+          ))}
+        </div>
+      ) : error || !configured ? (
+        <div className="py-12 px-6 rounded-2xl bg-[#070d1f]/80 border border-amber-400/20 text-center space-y-3">
+          <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-300 flex items-center justify-center mx-auto">
+            {configured ? <AlertTriangle size={20} /> : <ServerOff size={20} />}
+          </div>
+          <p className="font-movie-display text-lg font-semibold text-white">
+            {configured ? 'AnOvA Movie API Offline' : 'AnOvA Movie API Not Configured'}
+          </p>
+          <p className="text-xs sm:text-sm text-slate-300 max-w-lg mx-auto">
+            {error || 'Configure MOVIE_API_URL (novaverse-movie-api :4300) in server secrets or Admin API Diagnostics.'}
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => fetchResults(query, mediaType)}
+              className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw size={13} />
+              Retry
+            </button>
+            <Link
+              to="/admin"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-white text-xs font-medium"
+            >
+              Admin Diagnostics
+            </Link>
+          </div>
+        </div>
+      ) : paginated.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 sm:gap-5">
           {paginated.map((movie) => (
             <div key={movie.id} onClick={() => mode === 'overlay' && onClose?.()}>
@@ -418,13 +452,12 @@ export const MovieSearch: React.FC<MovieSearchProps> = ({
             onClick={resetFilters}
             className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold cursor-pointer"
           >
-            Show All Titles
+            Reset Search
           </button>
         </div>
       )}
 
-      {/* Pagination UI */}
-      {totalPages > 1 && (
+      {totalPages > 1 && !loading && !error && (
         <nav
           aria-label="Search results pagination"
           className="flex items-center justify-center gap-2 pt-2"

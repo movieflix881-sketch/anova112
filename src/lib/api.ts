@@ -76,7 +76,7 @@ export let globalSettings: GlobalContentSettings = {
   hideRegionLocked: false,
   hidePrivatePlaylists: false,
   hidePlaybackRestricted: false,
-  aiEnabled: true
+  aiEnabled: false
 };
 
 // Check if we are running in browser context
@@ -99,7 +99,7 @@ export function isAiAssistantEnabled(): boolean {
       }
     } catch (_) {}
   }
-  return globalSettings.aiEnabled !== false;
+  return globalSettings.aiEnabled === true;
 }
 
 export function setLocalAiAssistantEnabled(enabled: boolean): void {
@@ -111,6 +111,62 @@ export function setLocalAiAssistantEnabled(enabled: boolean): void {
       window.dispatchEvent(new CustomEvent('anova_ai_enabled_changed', { detail: { aiEnabled: Boolean(enabled) } }));
       window.dispatchEvent(new CustomEvent('anova_content_settings_changed', { detail: globalSettings }));
     } catch (_) {}
+  }
+}
+
+export async function fetchServerAiAssistantStatus(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/anime-ai/status', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data.aiEnabled === 'boolean') {
+        setLocalAiAssistantEnabled(data.aiEnabled);
+        return data.aiEnabled;
+      }
+    }
+  } catch (_) {}
+  return isAiAssistantEnabled();
+}
+
+export async function updateServerAiAssistantStatus(
+  enabled: boolean,
+  idToken?: string | null
+): Promise<{ ok: boolean; aiEnabled: boolean; error?: string }> {
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'AnovaAdmin',
+    };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    const res = await fetch('/api/anime-ai/status', {
+      method: 'POST',
+      cache: 'no-store',
+      headers,
+      body: JSON.stringify({ aiEnabled: Boolean(enabled) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        aiEnabled: isAiAssistantEnabled(),
+        error: data?.error || `Server rejected AI status update (HTTP ${res.status})`,
+      };
+    }
+    const persistedVal = Boolean(data.aiEnabled);
+    setLocalAiAssistantEnabled(persistedVal);
+    return { ok: true, aiEnabled: persistedVal };
+  } catch (err: any) {
+    return {
+      ok: false,
+      aiEnabled: isAiAssistantEnabled(),
+      error: err?.message || 'Network error while saving AI Assistant status.',
+    };
   }
 }
 
@@ -126,7 +182,7 @@ if (isBrowser) {
           ? false
           : localAiFlag === 'true'
           ? true
-          : parsed.aiEnabled !== false;
+          : parsed.aiEnabled === true;
       globalSettings = {
         ...globalSettings,
         ...parsed,
@@ -136,7 +192,9 @@ if (isBrowser) {
       };
     } else {
       const localAiFlag = localStorage.getItem('anova_ai_enabled');
-      if (localAiFlag === 'false') {
+      if (localAiFlag === 'true') {
+        globalSettings = { ...globalSettings, aiEnabled: true };
+      } else {
         globalSettings = { ...globalSettings, aiEnabled: false };
       }
     }
@@ -584,7 +642,7 @@ if (isFirebaseConfigured) {
       if (snap.exists()) {
         const val = snap.val();
         const sdkEnabled = val.animeSdk !== undefined ? val.animeSdk !== false : val.fourAnimo !== false;
-        const aiEnabled = val.aiEnabled !== false;
+        const aiEnabled = typeof val.aiEnabled === 'boolean' ? val.aiEnabled : isAiAssistantEnabled();
         globalSettings = {
           myDatabase: val.myDatabase !== false,
           animeSdk: sdkEnabled,
@@ -600,10 +658,12 @@ if (isFirebaseConfigured) {
         };
         if (isBrowser) {
           try {
-            localStorage.setItem('anova_ai_enabled', String(aiEnabled));
+            if (typeof val.aiEnabled === 'boolean') {
+              localStorage.setItem('anova_ai_enabled', String(aiEnabled));
+              window.dispatchEvent(new CustomEvent('anova_ai_enabled_changed', { detail: { aiEnabled } }));
+            }
             localStorage.setItem('anova_global_content_settings', JSON.stringify(globalSettings));
             // Dispatch a custom event to trigger instant re-fetch in UI
-            window.dispatchEvent(new CustomEvent('anova_ai_enabled_changed', { detail: { aiEnabled } }));
             window.dispatchEvent(new CustomEvent('anova_content_settings_changed', { detail: globalSettings }));
           } catch (_) {}
         }
@@ -2396,7 +2456,7 @@ export const api = {
               const fmt = String(it.format || it.type || '').toUpperCase();
               if (reqT === 'MOVIE') return fmt === 'MOVIE';
               if (reqT === 'TV') return fmt === 'TV' || fmt === 'SERIES';
-              if (reqT === 'OVA' || reqT === 'ONA' || reqT === 'SPECIAL') return fmt === reqT;
+              if (['TV_SHORT', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(reqT)) return fmt === reqT;
               return true;
             });
             // Additive merge: keep directory hits first if present, add any unique multi-API search hits without overwriting
@@ -2442,7 +2502,7 @@ export const api = {
               const fmt = String(it.format || it.type || '').toUpperCase();
               if (reqT === 'MOVIE') return fmt === 'MOVIE';
               if (reqT === 'TV') return fmt === 'TV' || fmt === 'SERIES';
-              if (reqT === 'OVA' || reqT === 'ONA' || reqT === 'SPECIAL') return fmt === reqT;
+              if (['TV_SHORT', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(reqT)) return fmt === reqT;
               return true;
             });
           if (mappedRn.length > 0) {
@@ -2993,7 +3053,7 @@ export const api = {
     title: string,
     episode: number = 1,
     type: 'sub' | 'dub' = 'dub',
-    ids?: { id?: string; malId?: number; anilistId?: number; format?: string; aliases?: string[] },
+    ids?: { id?: string; malId?: number; anilistId?: number; zanixId?: string; format?: string; aliases?: string[] },
     options?: { signal?: AbortSignal }
   ) => {
     try {
@@ -3001,6 +3061,7 @@ export const api = {
       if (ids?.id) params.set('id', String(ids.id));
       if (ids?.malId) params.set('malId', String(ids.malId));
       if (ids?.anilistId) params.set('anilistId', String(ids.anilistId));
+      if (ids?.zanixId) params.set('zanixId', String(ids.zanixId));
       if (ids?.format) params.set('format', String(ids.format));
       if (Array.isArray(ids?.aliases) && ids.aliases.length > 0) {
         const uniq = Array.from(new Set(ids.aliases.map((a) => String(a || '').trim()).filter(Boolean)));
@@ -3113,6 +3174,32 @@ export const api = {
       return Boolean(data.hasHindiDub);
     } catch {
       return false;
+    }
+  },
+
+  getByFormat: async (
+    format: 'TV' | 'TV_SHORT' | 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | 'MUSIC',
+    limit: number = 14,
+    signal?: AbortSignal
+  ): Promise<Anime[]> => {
+    try {
+      const safeLimit = Math.min(24, Math.max(4, limit));
+      const res = await fetch(
+        `/api/anivault/directory?type=${encodeURIComponent(format)}&limit=${safeLimit}&sort=POPULARITY_DESC`,
+        { signal }
+      );
+      if (!res.ok) return [];
+      const json = await res.json().catch(() => null);
+      const rawList = Array.isArray(json?.data) ? json.data : [];
+      return rawList.map((item: any) =>
+        mapAnime({
+          ...item,
+          format: item.format || format,
+          type: item.type || format,
+        })
+      );
+    } catch {
+      return [];
     }
   },
 };

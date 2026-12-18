@@ -12,6 +12,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import scenicHeaderBg from '../assets/images/anime_scenic_header_1796811116832.jpg';
 import { buildAnimeDetailRoute, buildAnimeWatchRoute } from '../lib/animeNavigation';
 import { readHomeSnapshot, writeHomeSnapshot, saveHomeScrollY } from '../lib/homeCache';
+import { getZanixHome, mapZanixSummaryToAnime, searchZanixAnime } from '../lib/zanixApi';
 
 const ALPHABET_LIST = ['#', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
 
@@ -253,6 +254,11 @@ export function Home() {
   
   // Section data states (hydrated synchronously from cached snapshot on return)
   const [top10Anime, setTop10Anime] = useState<Anime[]>(() => initialSnapshot?.top10Anime || []);
+  const [zanixDiscoveryAnime, setZanixDiscoveryAnime] = useState<Anime[]>(() => initialSnapshot?.zanixDiscoveryAnime || []);
+  const [ovaAnime, setOvaAnime] = useState<Anime[]>(() => initialSnapshot?.ovaAnime || []);
+  const [onaAnime, setOnaAnime] = useState<Anime[]>(() => initialSnapshot?.onaAnime || []);
+  const [specialAnime, setSpecialAnime] = useState<Anime[]>(() => initialSnapshot?.specialAnime || []);
+  const [shortAnime, setShortAnime] = useState<Anime[]>(() => initialSnapshot?.shortAnime || []);
   const [justInCartoonsAnime, setJustInCartoonsAnime] = useState<Anime[]>(() => initialSnapshot?.justInCartoonsAnime || []);
   const [mustWatchFilmsAnime, setMustWatchFilmsAnime] = useState<Anime[]>(() => initialSnapshot?.mustWatchFilmsAnime || []);
   const [dynamicSectionsList, setDynamicSectionsList] = useState<DynamicSectionData[]>(() => initialSnapshot?.dynamicSectionsList || []);
@@ -311,10 +317,27 @@ export function Home() {
     setHeroSearching(true);
 
     const timer = setTimeout(() => {
-      api.suggestions(q, ctrl.signal)
-        .then((items) => {
+      Promise.all([
+        api.suggestions(q, ctrl.signal).catch(() => []),
+        searchZanixAnime(q, 1, ctrl.signal).catch(() => null),
+      ])
+        .then(([items, zanixRes]) => {
           if (ctrl.signal.aborted || seq !== heroSearchSeqRef.current) return;
-          setHeroSuggestions(Array.isArray(items) ? items : []);
+          const baseItems = Array.isArray(items) ? [...items] : [];
+          const zanixItems =
+            zanixRes?.success && Array.isArray(zanixRes.results)
+              ? zanixRes.results.slice(0, 6).map(mapZanixSummaryToAnime)
+              : [];
+          const seenKeys = new Set(
+            baseItems.map((it: any) => normalizeMatchTitle(it?.title)).filter(Boolean)
+          );
+          for (const z of zanixItems) {
+            const key = normalizeMatchTitle(z.title);
+            if (key && seenKeys.has(key)) continue;
+            if (key) seenKeys.add(key);
+            baseItems.push(z);
+          }
+          setHeroSuggestions(baseItems.slice(0, 10));
           setHeroSearching(false);
         })
         .catch(() => {
@@ -393,6 +416,11 @@ export function Home() {
         fantasyJson,
         romanceJson,
         scifiJson,
+        zanixHomeRes,
+        ovaItems,
+        onaItems,
+        specialItems,
+        shortItems,
       ] = await Promise.all([
         api.home(force).catch(() => null),
         fetchJsonWithTimeout('/api/anivault/catalogue', 9500),
@@ -403,6 +431,11 @@ export function Home() {
         fetchJsonWithTimeout('/api/emnex/category/fantasy', 9000),
         fetchJsonWithTimeout('/api/emnex/category/romance', 9000),
         fetchJsonWithTimeout('/api/emnex/category/sci-fi', 9000),
+        getZanixHome().catch(() => null),
+        api.getByFormat('OVA', 14).catch(() => []),
+        api.getByFormat('ONA', 14).catch(() => []),
+        api.getByFormat('SPECIAL', 14).catch(() => []),
+        api.getByFormat('TV_SHORT', 14).catch(() => []),
       ]);
 
       // Filter to ensure no broken, placeholder, or invalid-poster items are rendered
@@ -686,6 +719,62 @@ export function Home() {
         .filter((a) => !isCartoonItem(a) && !isInvalidPoster(a.poster))
         .map(tagLiveDub);
 
+      // Build Zanix discovery cards (preserving real Sub/Dub counts and zanixId without altering existing sections)
+      const rawZanixFeed = zanixHomeRes?.success
+        ? [
+            ...(Array.isArray(zanixHomeRes.top10) ? zanixHomeRes.top10 : []),
+            ...(Array.isArray(zanixHomeRes.spotlight) ? zanixHomeRes.spotlight : []),
+            ...(Array.isArray(zanixHomeRes.newAdded) ? zanixHomeRes.newAdded : []),
+          ]
+        : [];
+      const seenZanixKeys = new Set<string>();
+      const zanixDiscoveryList: Anime[] = [];
+      for (const zRaw of rawZanixFeed) {
+        const mapped = mapZanixSummaryToAnime(zRaw);
+        if (!mapped || !mapped.id || !mapped.title || isBrokenAnime(mapped) || isCartoonItem(mapped) || isInvalidPoster(mapped.poster)) {
+          continue;
+        }
+        const zKey = getAnimeCanonicalKey(mapped);
+        if (seenZanixKeys.has(mapped.id) || (zKey && seenZanixKeys.has(zKey))) continue;
+        seenZanixKeys.add(mapped.id);
+        if (zKey) seenZanixKeys.add(zKey);
+
+        // Attach matched AniList ID if available without overwriting Zanix Sub/Dub metadata or provider identity
+        const normTitle = normalizeMatchTitle(mapped.title);
+        const matchedAl = normTitle ? anilistLookupMap.get(normTitle) : undefined;
+        const matchedAlId =
+          matchedAl && /^\d+$/.test(String(matchedAl.anilistId || matchedAl.id || ''))
+            ? Number(matchedAl.anilistId || matchedAl.id)
+            : undefined;
+        zanixDiscoveryList.push({
+          ...mapped,
+          anilistId: mapped.anilistId || matchedAlId,
+          al_id: mapped.al_id || matchedAlId,
+          rating: mapped.rating || matchedAl?.rating,
+          year: mapped.year || matchedAl?.year,
+          provider: 'zanix',
+          zanixId: mapped.zanixId || zRaw.id,
+          zanixSlug: mapped.zanixSlug || zRaw.slug,
+        });
+        if (zanixDiscoveryList.length >= 16) break;
+      }
+      setZanixDiscoveryAnime(zanixDiscoveryList);
+
+      const cleanFormatList = (list: Anime[]) =>
+        deduplicateAnimes(list || [])
+          .filter((a) => isValidHomeItem(a) && !isCartoonItem(a) && !isInvalidPoster(a.poster))
+          .map(tagLiveDub)
+          .slice(0, 14);
+
+      const ovaSelected = cleanFormatList(ovaItems);
+      const onaSelected = cleanFormatList(onaItems);
+      const specialSelected = cleanFormatList(specialItems);
+      const shortSelected = cleanFormatList(shortItems);
+      setOvaAnime(ovaSelected);
+      setOnaAnime(onaSelected);
+      setSpecialAnime(specialSelected);
+      setShortAnime(shortSelected);
+
       // Collect complete live catalog for Quick A to Z Navigation (zero static filler)
       const fullCatalogMap = new Map<string, Anime>();
       [
@@ -693,6 +782,11 @@ export function Home() {
         ...rawPopularList,
         ...rawSeasonalList,
         ...rawMoviesList,
+        ...zanixDiscoveryList,
+        ...ovaSelected,
+        ...onaSelected,
+        ...specialSelected,
+        ...shortSelected,
         ...renimeDubShows,
         ...renimeCartoonItems,
         ...avBulk.map(tagLiveDub),
@@ -919,6 +1013,11 @@ export function Home() {
       if (top10Selected.length > 0 && renimeDubShows.length > 0) {
         writeHomeSnapshot({
           top10Anime: top10Selected,
+          zanixDiscoveryAnime: zanixDiscoveryList,
+          ovaAnime: ovaSelected,
+          onaAnime: onaSelected,
+          specialAnime: specialSelected,
+          shortAnime: shortSelected,
           justInCartoonsAnime: cartoonsSelected,
           mustWatchFilmsAnime: mustWatchFilmsSelected,
           dynamicSectionsList: dynamicSections,
@@ -1190,7 +1289,14 @@ export function Home() {
                 <div className="max-h-72 overflow-y-auto divide-y divide-blue-500/10">
                   {heroSuggestions.map((item: any, idx: number) => {
                     const rawType = String(item.format || item.type || 'TV').toUpperCase();
-                    const badgeType = rawType === 'SERIES' ? 'TV' : (['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].includes(rawType) ? rawType : 'TV');
+                    const badgeType =
+                      rawType === 'SERIES'
+                        ? 'TV'
+                        : rawType === 'TV_SHORT'
+                        ? 'SHORT'
+                        : ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(rawType)
+                        ? rawType
+                        : 'TV';
                     const hasSub = item.subAvailable === true || item.sub === true || Number(item.subCount) > 0 || Number(item.episodes?.sub) > 0;
                     const hasDub = Boolean(item.dubAvailable === true || item.dub === true || Number(item.dub_count) > 0 || Number(item.dubCount) > 0 || Number(item.episodes?.dub) > 0);
                     const trackLabel = hasSub && hasDub ? 'SUB / DUB' : hasDub ? 'DUB' : hasSub ? 'SUB' : '';
@@ -1358,6 +1464,17 @@ export function Home() {
         {/* Network Browser Section (Disney+ Hotstar, Crunchyroll, Disney Channel, Hungama) */}
         <NetworkSection />
 
+        {/* Zanix-Powered Anime Discovery Row (preserves all existing homepage sections) */}
+        {zanixDiscoveryAnime.length > 0 && (
+          <HomeSectionRow
+            id="zanix-discovery"
+            title="⚡ Zanix Anime Discovery"
+            link="/search?sort=latest"
+            items={zanixDiscoveryAnime}
+            loading={false}
+          />
+        )}
+
         {/* 2. 🎨 Just In Cartoons (Strictly Cartoons, deduplicated) */}
         {justInCartoonsAnime.length > 0 && (
           <HomeSectionRow
@@ -1377,6 +1494,47 @@ export function Home() {
             link="/search?type=MOVIE&sort=popularity"
             items={mustWatchFilmsAnime}
             loading={loading}
+          />
+        )}
+
+        {/* Format-Aware Anime Discovery Rows (populated from live canonical API data) */}
+        {ovaAnime.length > 0 && (
+          <HomeSectionRow
+            id="ova-anime"
+            title="💿 OVA Anime"
+            link="/search?type=OVA&sort=popularity"
+            items={ovaAnime}
+            loading={false}
+          />
+        )}
+
+        {onaAnime.length > 0 && (
+          <HomeSectionRow
+            id="ona-web-anime"
+            title="🌐 ONA / Web Anime"
+            link="/search?type=ONA&sort=popularity"
+            items={onaAnime}
+            loading={false}
+          />
+        )}
+
+        {specialAnime.length > 0 && (
+          <HomeSectionRow
+            id="special-anime"
+            title="✨ Special Anime"
+            link="/search?type=SPECIAL&sort=popularity"
+            items={specialAnime}
+            loading={false}
+          />
+        )}
+
+        {shortAnime.length > 0 && (
+          <HomeSectionRow
+            id="short-anime"
+            title="⏱️ Short Anime"
+            link="/search?type=TV_SHORT&sort=popularity"
+            items={shortAnime}
+            loading={false}
           />
         )}
 

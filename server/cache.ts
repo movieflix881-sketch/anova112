@@ -292,6 +292,31 @@ async function revalidateBackground(cacheKey: string, firebaseSafeKey: string, f
   }
 }
 
+export function getCache<T>(cacheKey: string): T | null {
+  const entry = memoryCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    memoryCache.delete(cacheKey);
+    return null;
+  }
+  return entry.data as T;
+}
+
+export function setCache<T>(cacheKey: string, data: T, ttlSeconds = 180): void {
+  if (!isCacheablePayload(data)) return;
+  const safeTtl = effectiveTtlSeconds(cacheKey, ttlSeconds);
+  const now = Date.now();
+  if (!memoryCache.has(cacheKey) && memoryCache.size >= 3000) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey) memoryCache.delete(oldestKey);
+  }
+  memoryCache.set(cacheKey, {
+    data,
+    cachedAt: now,
+    expiresAt: now + safeTtl * 1000,
+  });
+}
+
 export function getCacheStats() {
   return {
     memoryKeys: memoryCache.size,

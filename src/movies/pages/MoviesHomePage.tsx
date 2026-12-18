@@ -1,180 +1,280 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Film, Globe2, Layers } from 'lucide-react';
 import {
-  MOCK_COLLECTIONS,
-  MOCK_MOVIES_AND_SERIES,
-  MOVIE_GENRES,
-  MOVIE_LANGUAGES,
-} from '../data/mockMovies';
+  AlertTriangle,
+  ArrowRight,
+  Film,
+  Globe2,
+  RefreshCw,
+  ServerOff,
+  Tv,
+} from 'lucide-react';
+import { fetchMoviesHome } from '../lib/movieApi';
 import type { MovieItem } from '../types';
-import { MovieArtwork } from '../components/MovieArtwork';
 import { MovieHero } from '../components/MovieHero';
 import { MovieSection } from '../components/MovieSection';
+
+const LANGUAGE_FILTERS = ['English', 'Hindi', 'Japanese', 'Korean', 'Spanish', 'Tamil', 'Telugu'];
 
 interface MoviesHomePageProps {
   onWatchNow: (movie: MovieItem) => void;
 }
 
 export const MoviesHomePage: React.FC<MoviesHomePageProps> = ({ onWatchNow }) => {
-  const [selectedLanguage, setSelectedLanguage] = useState<string>('Hindi');
-  const [selectedGenre, setSelectedGenre] = useState<string>('Action');
+  const [loading, setLoading] = useState(true);
+  const [configured, setConfigured] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [movies, setMovies] = useState<MovieItem[]>([]);
+  const [tvSeries, setTvSeries] = useState<MovieItem[]>([]);
+  const [trending, setTrending] = useState<MovieItem[]>([]);
 
-  const releasedTitles = useMemo(
-    () => MOCK_MOVIES_AND_SERIES.filter((m) => m.releaseStatus === 'released'),
-    []
-  );
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('English');
+  const [selectedGenre, setSelectedGenre] = useState<string>('All');
 
-  const heroItems = useMemo(
-    () => releasedTitles.filter((m) => m.featuredHero),
-    [releasedTitles]
-  );
+  const loadHome = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const res = await fetchMoviesHome();
+    setConfigured(res.configured);
+    if (!res.success) {
+      setMovies([]);
+      setTvSeries([]);
+      setTrending([]);
+      setError(
+        res.error ||
+          'AnOvA Movie API (VPS2 port 4300 / novaverse-movie-api) is currently unavailable.'
+      );
+    } else {
+      setMovies(res.movies);
+      setTvSeries(res.tvSeries);
+      setTrending(res.trending);
+    }
+    setLoading(false);
+  }, []);
 
-  const trendingMovies = useMemo(
+  useEffect(() => {
+    loadHome();
+  }, [loadHome]);
+
+  const allItems = useMemo(() => {
+    const map = new Map<string, MovieItem>();
+    for (const item of [...trending, ...movies, ...tvSeries]) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return Array.from(map.values());
+  }, [trending, movies, tvSeries]);
+
+  const heroItems = useMemo(() => {
+    const featured = allItems.filter((m) => m.featuredHero);
+    return featured.length > 0 ? featured.slice(0, 6) : allItems.slice(0, 5);
+  }, [allItems]);
+
+  const availableGenres = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of allItems) {
+      for (const g of item.genres || []) {
+        if (g.trim()) set.add(g.trim());
+      }
+    }
+    return ['All', ...Array.from(set).sort()];
+  }, [allItems]);
+
+  const dubbedItems = useMemo(() => allItems.filter((m) => m.isDubbed), [allItems]);
+
+  const languageItems = useMemo(
     () =>
-      releasedTitles
-        .filter((m) => m.mediaType === 'movie' && typeof m.trendingRank === 'number')
-        .sort((a, b) => (a.trendingRank || 99) - (b.trendingRank || 99)),
-    [releasedTitles]
-  );
-
-  const top10Today = useMemo(
-    () =>
-      releasedTitles
-        .filter((m) => typeof m.trendingRank === 'number')
-        .sort((a, b) => (a.trendingRank || 99) - (b.trendingRank || 99))
-        .slice(0, 10),
-    [releasedTitles]
-  );
-
-  const popularMovies = useMemo(
-    () => releasedTitles.filter((m) => m.mediaType === 'movie' && m.isPopular),
-    [releasedTitles]
-  );
-
-  const latestMovies = useMemo(
-    () => releasedTitles.filter((m) => m.mediaType === 'movie' && m.isLatest),
-    [releasedTitles]
-  );
-
-  const dubbedMovies = useMemo(
-    () => releasedTitles.filter((m) => m.isDubbed),
-    [releasedTitles]
-  );
-
-  const originalAudioMovies = useMemo(
-    () => releasedTitles.filter((m) => m.isOriginalAudio),
-    [releasedTitles]
-  );
-
-  const languageCollectionItems = useMemo(
-    () =>
-      releasedTitles.filter(
+      allItems.filter(
         (m) =>
-          m.primaryLanguage === selectedLanguage ||
+          m.primaryLanguage.toLowerCase() === selectedLanguage.toLowerCase() ||
           m.audioVariants.some(
             (v) => v.language.toLowerCase() === selectedLanguage.toLowerCase()
           )
       ),
-    [releasedTitles, selectedLanguage]
+    [allItems, selectedLanguage]
   );
 
-  const popularSeries = useMemo(
-    () => releasedTitles.filter((m) => m.mediaType === 'series'),
-    [releasedTitles]
-  );
+  const genreItems = useMemo(() => {
+    if (selectedGenre === 'All') return allItems.slice(0, 16);
+    return allItems.filter((m) =>
+      m.genres.some((g) => g.toLowerCase() === selectedGenre.toLowerCase())
+    );
+  }, [allItems, selectedGenre]);
 
-  const upcomingMovies = useMemo(
-    () => MOCK_MOVIES_AND_SERIES.filter((m) => m.releaseStatus === 'upcoming'),
-    []
-  );
+  if (loading) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-24 pb-16 space-y-10">
+        <div className="h-[340px] sm:h-[420px] rounded-2xl bg-white/[0.04] border border-white/10 animate-pulse" />
+        <div className="space-y-4">
+          <div className="h-6 w-52 rounded-lg bg-white/[0.06] animate-pulse" />
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div
+                key={i}
+                className="aspect-[2/3] rounded-xl bg-white/[0.04] border border-white/10 animate-pulse"
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  const recommendedForYou = useMemo(
-    () => releasedTitles.filter((m) => m.isRecommended),
-    [releasedTitles]
-  );
+  if (error || !configured) {
+    return (
+      <div className="min-h-[75vh] flex items-center justify-center px-4 pt-24 pb-16">
+        <div className="max-w-xl w-full rounded-2xl bg-[#070f21] border border-white/10 p-7 sm:p-9 space-y-5 shadow-2xl">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+              {configured ? <AlertTriangle size={22} /> : <ServerOff size={22} />}
+            </div>
+            <div className="space-y-1.5">
+              <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                {configured ? 'Movie API Offline' : 'Movie API Not Configured'}
+              </span>
+              <h1 className="font-movie-display text-2xl font-bold text-white">
+                AnOvA Movies &amp; TV Series
+              </h1>
+              <p className="text-sm text-slate-300 leading-relaxed">{error}</p>
+            </div>
+          </div>
 
-  const categoryItems = useMemo(
-    () =>
-      releasedTitles.filter((m) =>
-        m.genres.some((g) => g.toLowerCase() === selectedGenre.toLowerCase())
-      ),
-    [releasedTitles, selectedGenre]
-  );
+          <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-xs text-slate-300 space-y-1.5">
+            <p className="font-semibold text-white">Upstream Service Details</p>
+            <p>
+              Target PM2 Process: <span className="font-mono text-sky-300">novaverse-movie-api</span> (VPS2 Port{' '}
+              <span className="font-mono text-sky-300">4300</span>)
+            </p>
+            <p>
+              To connect live Movies &amp; TV Series, configure{' '}
+              <span className="font-mono text-sky-300">MOVIE_API_URL</span> via HTTPS reverse proxy in server
+              environment secrets or in the Admin Panel under <span className="text-white font-medium">API Diagnostics</span>.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={loadHome}
+              className="min-h-[42px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <RefreshCw size={15} />
+              Retry Connection
+            </button>
+            <Link
+              to="/admin"
+              className="min-h-[42px] px-5 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-white font-medium text-sm inline-flex items-center gap-2 transition-colors"
+            >
+              Admin API Diagnostics
+            </Link>
+            <Link
+              to="/home"
+              className="min-h-[42px] px-4 py-2.5 rounded-xl text-slate-300 hover:text-white text-sm font-medium inline-flex items-center gap-1 transition-colors"
+            >
+              Back to Anime
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (allItems.length === 0) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center px-4 pt-24 pb-16">
+        <div className="max-w-md w-full rounded-2xl bg-[#070f21] border border-white/10 p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-400 flex items-center justify-center mx-auto">
+            <Film size={22} />
+          </div>
+          <h1 className="font-movie-display text-2xl font-bold text-white">
+            Catalog Currently Empty
+          </h1>
+          <p className="text-sm text-slate-400">
+            The AnOvA Movie API is connected, but no Movies or TV Series were returned for the home feed yet.
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={loadHome}
+              className="min-h-[42px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw size={15} />
+              Refresh Catalog
+            </button>
+            <Link
+              to="/movies/search"
+              className="min-h-[42px] px-5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white font-medium text-sm inline-flex items-center"
+            >
+              Search Titles
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pb-16">
-      {/* 1. Large Cinematic Hero Banner */}
-      <MovieHero items={heroItems} onWatchNow={onWatchNow} />
+      {heroItems.length > 0 && <MovieHero items={heroItems} onWatchNow={onWatchNow} />}
 
       <div className="max-w-[1440px] mx-auto px-4 sm:px-8 space-y-14 sm:space-y-16 mt-10">
-        {/* 2. Trending Movies */}
-        <MovieSection
-          id="trending"
-          title="Trending Movies"
-          subtitle="Most-watched cinema right now across all audio tracks"
-          items={trendingMovies}
-          layout="rail"
-          viewAllTo="/movies/search?type=movie"
-          onWatchNow={onWatchNow}
-        />
+        {/* Trending Movies & Series */}
+        {trending.length > 0 && (
+          <MovieSection
+            id="trending"
+            title="Trending Now"
+            subtitle="Live trending releases from AnOvA Movie API"
+            items={trending}
+            layout="ranked"
+            viewAllTo="/movies/search"
+            onWatchNow={onWatchNow}
+          />
+        )}
 
-        {/* 3. Top 10 Movies Today */}
-        <MovieSection
-          id="top-10"
-          title="Top 10 Movies Today"
-          subtitle="Ranked daily by global viewer completions and streams"
-          items={top10Today}
-          layout="ranked"
-          viewAllTo="/movies/search"
-          onWatchNow={onWatchNow}
-        />
+        {/* Feature Movies (Strictly Separated from TV Series) */}
+        {movies.length > 0 && (
+          <MovieSection
+            id="movies-catalog"
+            title="Movies"
+            subtitle="Feature films separated from TV Series"
+            items={movies}
+            layout="rail"
+            viewAllTo="/movies/search?type=movie"
+            onWatchNow={onWatchNow}
+          />
+        )}
 
-        {/* 4. Popular Movies */}
-        <MovieSection
-          id="popular"
-          title="Popular Movies"
-          subtitle="Audience favorites in 4K HDR and multi-language Dolby Atmos"
-          items={popularMovies}
-          layout="rail"
-          viewAllTo="/movies/search?type=movie"
-          onWatchNow={onWatchNow}
-        />
+        {/* TV Series (Strictly Separated from Movies) */}
+        {tvSeries.length > 0 && (
+          <section id="series" className="space-y-4">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
+              <Tv size={14} />
+              <span>Multi-Season TV Series</span>
+            </div>
+            <MovieSection
+              title="TV Series"
+              subtitle="Browse seasons and episodes with multi-language playback"
+              items={tvSeries}
+              layout="landscape-grid"
+              viewAllTo="/movies/search?type=series"
+              onWatchNow={onWatchNow}
+            />
+          </section>
+        )}
 
-        {/* 5. Latest Movies */}
-        <MovieSection
-          id="latest"
-          title="Latest Movies"
-          subtitle="Fresh cinema releases and new digital premieres"
-          items={latestMovies}
-          layout="rail"
-          viewAllTo="/movies/search?type=movie"
-          onWatchNow={onWatchNow}
-        />
+        {/* Dubbed Releases */}
+        {dubbedItems.length > 0 && (
+          <MovieSection
+            id="dubbed"
+            title="Dubbed Movies & Series"
+            subtitle="Titles with dubbed audio tracks available"
+            items={dubbedItems}
+            layout="rail"
+            viewAllTo="/movies/search?audio=dub"
+            onWatchNow={onWatchNow}
+          />
+        )}
 
-        {/* 6. Dubbed Movies */}
-        <MovieSection
-          id="dubbed"
-          title="Dubbed Movies & Series"
-          subtitle="Studio-grade Hindi, English, Tamil, and Telugu dubbed editions"
-          items={dubbedMovies}
-          layout="rail"
-          viewAllTo="/movies/search?audio=dub"
-          onWatchNow={onWatchNow}
-        />
-
-        {/* 7. Original Audio Movies */}
-        <MovieSection
-          id="original-audio"
-          title="Original Audio Cinema"
-          subtitle="Theatrical native audio with synced multi-language subtitles"
-          items={originalAudioMovies}
-          layout="rail"
-          viewAllTo="/movies/search?audio=original"
-          onWatchNow={onWatchNow}
-        />
-
-        {/* 8. Language Collections Explorer */}
+        {/* Language Explorer */}
         <section id="languages" className="space-y-5">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
@@ -185,16 +285,13 @@ export const MoviesHomePage: React.FC<MoviesHomePageProps> = ({ onWatchNow }) =>
               <h2 className="font-movie-display text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Stream in {selectedLanguage}
               </h2>
-              <p className="text-xs sm:text-sm text-slate-400">
-                Dedicated original and dubbed catalogs by spoken language
-              </p>
             </div>
 
             <Link
               to={`/movies/search?lang=${encodeURIComponent(selectedLanguage)}`}
               className="text-xs font-semibold text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 py-1.5 px-2.5 rounded-lg hover:bg-sky-500/10 transition-colors"
             >
-              Browse all {selectedLanguage}
+              Browse {selectedLanguage}
               <ArrowRight size={14} />
             </Link>
           </div>
@@ -204,7 +301,7 @@ export const MoviesHomePage: React.FC<MoviesHomePageProps> = ({ onWatchNow }) =>
             aria-label="Language collections"
             className="flex items-center gap-2 overflow-x-auto pb-1 hide-scrollbar"
           >
-            {MOVIE_LANGUAGES.map((lang) => {
+            {LANGUAGE_FILTERS.map((lang) => {
               const active = selectedLanguage === lang;
               return (
                 <button
@@ -225,184 +322,78 @@ export const MoviesHomePage: React.FC<MoviesHomePageProps> = ({ onWatchNow }) =>
             })}
           </div>
 
-          {languageCollectionItems.length > 0 ? (
+          {languageItems.length > 0 ? (
             <MovieSection
               title={`${selectedLanguage} Highlights`}
-              items={languageCollectionItems}
+              items={languageItems}
               layout="rail"
               onWatchNow={onWatchNow}
             />
           ) : (
-            <div className="rounded-xl bg-white/[0.03] border border-white/10 p-6 text-sm text-slate-300 flex flex-wrap items-center justify-between gap-4">
-              <span>
-                Titles featuring {selectedLanguage} audio will populate here once connected.
-              </span>
+            <div className="rounded-xl bg-white/[0.03] border border-white/10 p-6 text-sm text-slate-300">
+              No titles currently listed with {selectedLanguage} audio in the active home feed.
+            </div>
+          )}
+        </section>
+
+        {/* Genre Explorer */}
+        {availableGenres.length > 1 && (
+          <section id="categories" className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
+                  <Film size={14} />
+                  <span>Browse by Genre</span>
+                </div>
+                <h2 className="font-movie-display text-xl sm:text-2xl font-bold tracking-tight text-white">
+                  {selectedGenre === 'All' ? 'All Genres' : `${selectedGenre} Catalog`}
+                </h2>
+              </div>
               <Link
-                to="/movies/search"
-                className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+                to={
+                  selectedGenre === 'All'
+                    ? '/movies/search'
+                    : `/movies/search?genre=${encodeURIComponent(selectedGenre)}`
+                }
+                className="text-xs font-semibold text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 py-1.5 px-2.5 rounded-lg hover:bg-sky-500/10 transition-colors"
               >
-                View full catalog
+                Explore catalog
+                <ArrowRight size={14} />
               </Link>
             </div>
-          )}
-        </section>
 
-        {/* 9. Popular TV Series */}
-        <MovieSection
-          id="series"
-          title="Popular TV Series"
-          subtitle="Prestige multi-season originals with full episode and audio selectors"
-          items={popularSeries}
-          layout="landscape-grid"
-          viewAllTo="/movies/search?type=series"
-          onWatchNow={onWatchNow}
-        />
-
-        {/* 10. Movie Collections / Franchises */}
-        <section id="franchises" className="space-y-5">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
-                <Layers size={14} />
-                <span>Curated Universes</span>
-              </div>
-              <h2 className="font-movie-display text-xl sm:text-2xl font-bold tracking-tight text-white">
-                Movie Collections &amp; Franchises
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-400">
-                Watch complete sagas and director universes in order
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {MOCK_COLLECTIONS.map((col) => {
-              const primaryTarget = col.itemIds[0] || '';
-              return (
-                <Link
-                  key={col.id}
-                  to={`/movies/${primaryTarget}`}
-                  className="group relative rounded-2xl overflow-hidden border border-white/10 bg-[#080f20] min-h-[210px] flex items-end p-6 hover:border-sky-400/45 transition-all duration-300"
-                >
-                  <div className="absolute inset-0">
-                    <MovieArtwork
-                      src={col.backdropImage}
-                      alt={col.title}
-                      title={col.title}
-                      theme={col.artworkTheme}
-                      variant="backdrop"
-                      className="w-full h-full group-hover:scale-105 transition-transform duration-500"
-                      showTitleInFallback={false}
-                    />
-                    <div className="anova-movies-card-scrim absolute inset-0" />
-                  </div>
-
-                  <div className="relative z-10 max-w-lg space-y-2">
-                    <span className="text-xs font-semibold text-sky-300">
-                      {col.subtitle}
-                    </span>
-                    <h3 className="font-movie-display text-xl sm:text-2xl font-bold text-white group-hover:text-sky-200 transition-colors">
-                      {col.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed line-clamp-2">
-                      {col.description}
-                    </p>
-                    <span className="inline-flex items-center gap-1.5 pt-1 text-xs font-semibold text-sky-400">
-                      Open collection
-                      <ArrowRight size={13} />
-                    </span>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 11. Upcoming Movies */}
-        <MovieSection
-          id="upcoming"
-          title="Upcoming Premieres"
-          subtitle="Set reminders for theatrical releases arriving soon on AnOvA"
-          items={upcomingMovies}
-          layout="landscape-grid"
-          onWatchNow={onWatchNow}
-        />
-
-        {/* 12. Recommended for You */}
-        <MovieSection
-          id="recommended"
-          title="Recommended for You"
-          subtitle="Handpicked based on high-rated dual-audio cinema"
-          items={recommendedForYou}
-          layout="rail"
-          viewAllTo="/movies/search"
-          onWatchNow={onWatchNow}
-        />
-
-        {/* 13. Category Browsing */}
-        <section id="categories" className="space-y-5">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
-                <Film size={14} />
-                <span>Browse by Genre</span>
-              </div>
-              <h2 className="font-movie-display text-xl sm:text-2xl font-bold tracking-tight text-white">
-                {selectedGenre} Catalog
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-400">
-                Filter cinema and TV series across every mood and category
-              </p>
+            <div role="tablist" aria-label="Movie genres" className="flex flex-wrap gap-2">
+              {availableGenres.map((genre) => {
+                const active = selectedGenre === genre;
+                return (
+                  <button
+                    key={genre}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => setSelectedGenre(genre)}
+                    className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-sky-500 text-slate-950 border-sky-400'
+                        : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {genre}
+                  </button>
+                );
+              })}
             </div>
 
-            <Link
-              to={`/movies/search?genre=${encodeURIComponent(selectedGenre)}`}
-              className="text-xs font-semibold text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 py-1.5 px-2.5 rounded-lg hover:bg-sky-500/10 transition-colors"
-            >
-              View all {selectedGenre}
-              <ArrowRight size={14} />
-            </Link>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="Movie genres"
-            className="flex flex-wrap gap-2"
-          >
-            {MOVIE_GENRES.map((genre) => {
-              const active = selectedGenre === genre;
-              return (
-                <button
-                  key={genre}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  onClick={() => setSelectedGenre(genre)}
-                  className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-sky-500 text-slate-950 border-sky-400'
-                      : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/10 text-slate-300'
-                  }`}
-                >
-                  {genre}
-                </button>
-              );
-            })}
-          </div>
-
-          {categoryItems.length > 0 ? (
-            <MovieSection
-              title={`${selectedGenre} Picks`}
-              items={categoryItems}
-              layout="grid"
-              onWatchNow={onWatchNow}
-            />
-          ) : (
-            <div className="rounded-xl bg-white/[0.03] border border-white/10 p-6 text-sm text-slate-300">
-              No titles currently listed under {selectedGenre}. Try another genre or explore the full search catalog.
-            </div>
-          )}
-        </section>
+            {genreItems.length > 0 && (
+              <MovieSection
+                title={selectedGenre === 'All' ? 'Featured Catalog' : `${selectedGenre} Picks`}
+                items={genreItems}
+                layout="grid"
+                onWatchNow={onWatchNow}
+              />
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

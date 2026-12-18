@@ -13,7 +13,6 @@ import {
   Tv,
   Volume2,
 } from 'lucide-react';
-import { MOCK_MOVIES_AND_SERIES } from '../data/mockMovies';
 import { useMoviePreferences } from '../lib/moviePreferences';
 import type { MovieAudioVariant, MovieEpisode, MovieItem } from '../types';
 import { MovieArtwork } from './MovieArtwork';
@@ -21,6 +20,7 @@ import { MovieSection } from './MovieSection';
 
 interface MovieDetailProps {
   movie: MovieItem;
+  relatedMovies?: MovieItem[];
   onWatchNow: (
     movie: MovieItem,
     variant?: MovieAudioVariant,
@@ -28,21 +28,37 @@ interface MovieDetailProps {
   ) => void;
 }
 
-export const MovieDetail: React.FC<MovieDetailProps> = ({ movie, onWatchNow }) => {
+export const MovieDetail: React.FC<MovieDetailProps> = ({
+  movie,
+  relatedMovies = [],
+  onWatchNow,
+}) => {
   const { isInWatchlist, toggleWatchlist, isReminded, toggleReminder } =
     useMoviePreferences();
 
-  const [selectedVariant, setSelectedVariant] = useState<MovieAudioVariant>(
-    movie.audioVariants[0]
+  const fallbackVariant: MovieAudioVariant = useMemo(
+    () => ({
+      id: `${movie.id}-default`,
+      label: movie.primaryLanguage || 'Original',
+      language: movie.primaryLanguage || 'Original',
+      type: movie.isDubbed ? 'dub' : 'original',
+      quality: '1080p HD',
+      audioFormat: 'Stereo / Surround',
+    }),
+    [movie.id, movie.isDubbed, movie.primaryLanguage]
   );
+
+  const variants = movie.audioVariants?.length ? movie.audioVariants : [fallbackVariant];
+
+  const [selectedVariant, setSelectedVariant] = useState<MovieAudioVariant>(variants[0]);
   const [selectedSeasonNum, setSelectedSeasonNum] = useState<number>(
     movie.seasons?.[0]?.seasonNumber || 1
   );
 
   useEffect(() => {
-    setSelectedVariant(movie.audioVariants[0]);
+    setSelectedVariant(variants[0]);
     setSelectedSeasonNum(movie.seasons?.[0]?.seasonNumber || 1);
-  }, [movie]);
+  }, [movie, variants]);
 
   const saved = isInWatchlist(movie.id);
   const reminded = isReminded(movie.id);
@@ -54,24 +70,6 @@ export const MovieDetail: React.FC<MovieDetailProps> = ({ movie, onWatchNow }) =
       movie.seasons?.[0],
     [movie.seasons, selectedSeasonNum]
   );
-
-  const relatedMovies = useMemo(() => {
-    const scored = MOCK_MOVIES_AND_SERIES.filter((m) => m.id !== movie.id).map(
-      (candidate) => {
-        let score = 0;
-        if (movie.collectionId && candidate.collectionId === movie.collectionId) {
-          score += 5;
-        }
-        for (const g of candidate.genres) {
-          if (movie.genres.includes(g)) score += 2;
-        }
-        if (candidate.mediaType === movie.mediaType) score += 1;
-        return { item: candidate, score };
-      }
-    );
-    scored.sort((a, b) => b.score - a.score || b.item.rating - a.item.rating);
-    return scored.slice(0, 6).map((x) => x.item);
-  }, [movie]);
 
   return (
     <div className="pb-16">
@@ -224,7 +222,7 @@ export const MovieDetail: React.FC<MovieDetailProps> = ({ movie, onWatchNow }) =
                     <span>Available Language Variants</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {movie.audioVariants.map((variant) => {
+                    {variants.map((variant) => {
                       const active = variant.id === selectedVariant.id;
                       return (
                         <button
@@ -359,13 +357,15 @@ export const MovieDetail: React.FC<MovieDetailProps> = ({ movie, onWatchNow }) =
         )}
 
         {/* Related Movies & Recommendations */}
-        <MovieSection
-          title="Related Movies & Recommendations"
-          subtitle="Selected from matching genres, language tracks, and franchises"
-          items={relatedMovies}
-          layout="rail"
-          onWatchNow={(m) => onWatchNow(m)}
-        />
+        {relatedMovies.length > 0 && (
+          <MovieSection
+            title="Related Movies & Recommendations"
+            subtitle="Selected from matching genres, language tracks, and franchises"
+            items={relatedMovies}
+            layout="rail"
+            onWatchNow={(m) => onWatchNow(m)}
+          />
+        )}
       </div>
     </div>
   );

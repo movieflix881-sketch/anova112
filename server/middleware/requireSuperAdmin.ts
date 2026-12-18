@@ -27,12 +27,14 @@ export interface SuperAdminAuthDeps {
 
 const JWT_SHAPE_REGEX = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
-const DEFAULT_DEPS: SuperAdminAuthDeps = {
-  isConfigured: isFirebaseAdminConfigured,
-  verifyToken: verifyFirebaseIdToken,
-  isSuperAdmin: isSuperAdminUid,
-  isSuperAdminEmailMatch: isSuperAdminEmailMatch,
-};
+function getDefaultSuperAdminDeps(): SuperAdminAuthDeps {
+  return {
+    isConfigured: isFirebaseAdminConfigured,
+    verifyToken: verifyFirebaseIdToken,
+    isSuperAdmin: isSuperAdminUid,
+    isSuperAdminEmailMatch: isSuperAdminEmailMatch,
+  };
+}
 
 /**
  * Factory for server-side Super Admin authorization middleware.
@@ -43,12 +45,13 @@ const DEFAULT_DEPS: SuperAdminAuthDeps = {
  * - Verifies token signature, expiration, project audience, and revocation via Firebase Admin `verifyIdToken(token, true)`.
  * - Enforces explicit UID allowlist via `SUPER_ADMIN_UIDS` (default `FaEfALYpbKc8pjzBv1hdhiixHb22` / `mdido406@gmail.com`).
  */
-export function createRequireSuperAdmin(deps: SuperAdminAuthDeps = DEFAULT_DEPS) {
+export function createRequireSuperAdmin(deps?: SuperAdminAuthDeps) {
   return async function requireSuperAdminMiddleware(
     req: SuperAdminRequest,
     res: Response,
     next: NextFunction
   ) {
+    const resolvedDeps = deps ?? getDefaultSuperAdminDeps();
     res.setHeader('Cache-Control', 'no-store');
 
     const authHeader = req.headers.authorization;
@@ -69,7 +72,7 @@ export function createRequireSuperAdmin(deps: SuperAdminAuthDeps = DEFAULT_DEPS)
       });
     }
 
-    if (!deps.isConfigured()) {
+    if (!resolvedDeps.isConfigured()) {
       return res.status(503).json({
         success: false,
         configured: false,
@@ -79,9 +82,9 @@ export function createRequireSuperAdmin(deps: SuperAdminAuthDeps = DEFAULT_DEPS)
     }
 
     try {
-      const decoded = await deps.verifyToken(token);
+      const decoded = await resolvedDeps.verifyToken(token);
 
-      if (!decoded || !decoded.uid || !deps.isSuperAdmin(decoded.uid)) {
+      if (!decoded || !decoded.uid || !resolvedDeps.isSuperAdmin(decoded.uid)) {
         return res.status(403).json({
           success: false,
           error: 'Forbidden: Authenticated user is not an authorized Super Admin.',
@@ -89,7 +92,7 @@ export function createRequireSuperAdmin(deps: SuperAdminAuthDeps = DEFAULT_DEPS)
         });
       }
 
-      const emailCheck = deps.isSuperAdminEmailMatch ?? isSuperAdminEmailMatch;
+      const emailCheck = resolvedDeps.isSuperAdminEmailMatch ?? isSuperAdminEmailMatch;
       if (!emailCheck(decoded.uid, typeof decoded.email === 'string' ? decoded.email : null)) {
         return res.status(403).json({
           success: false,

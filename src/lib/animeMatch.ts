@@ -110,7 +110,7 @@ const STOPWORDS = new Set([
   'tv',
 ]);
 
-export type NormalizedFormat = 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | 'TV' | null;
+export type NormalizedFormat = 'TV' | 'TV_SHORT' | 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | 'MUSIC' | null;
 
 export interface TitleMetadata {
   raw: string;
@@ -137,14 +137,39 @@ export function isPlaceholderTitle(title?: string | null): boolean {
 export function normalizeAnimeFormat(format?: string | null): NormalizedFormat {
   const f = String(format || '')
     .trim()
-    .toUpperCase();
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
   if (!f) return null;
   if (f === 'MOVIE' || f === 'FILM' || f.includes('MOVIE')) return 'MOVIE';
+  if (f === 'TV_SHORT' || f === 'SHORT' || f === 'SHORT_ANIME') return 'TV_SHORT';
   if (f === 'OVA') return 'OVA';
-  if (f === 'ONA') return 'ONA';
-  if (f === 'SPECIAL' || f === 'TV_SHORT') return 'SPECIAL';
+  if (f === 'ONA' || f === 'WEB' || f === 'WEB_ANIME') return 'ONA';
+  if (f === 'SPECIAL' || f === 'SPECIALS' || f === 'TV_SPECIAL') return 'SPECIAL';
+  if (f === 'MUSIC' || f === 'MUSIC_VIDEO' || f === 'MUSIC_ANIME' || f === 'PV' || f === 'CM') return 'MUSIC';
   if (f === 'TV' || f === 'SERIES' || f === 'ANIME') return 'TV';
   return null;
+}
+
+export function formatDisplayLabel(format?: string | null): string {
+  const norm = normalizeAnimeFormat(format);
+  switch (norm) {
+    case 'MOVIE':
+      return 'Movie';
+    case 'TV_SHORT':
+      return 'TV Short';
+    case 'OVA':
+      return 'OVA';
+    case 'ONA':
+      return 'ONA';
+    case 'SPECIAL':
+      return 'Special';
+    case 'MUSIC':
+      return 'Music';
+    case 'TV':
+      return 'TV Series';
+    default:
+      return String(format || 'TV Series').trim() || 'TV Series';
+  }
 }
 
 function romanToNumber(roman: string): number | null {
@@ -302,6 +327,8 @@ export function titlesMatchStrictly(
   if (metaA.format && metaB.format) {
     if (metaA.format === 'MOVIE' && metaB.format !== 'MOVIE') return false;
     if (metaB.format === 'MOVIE' && metaA.format !== 'MOVIE') return false;
+    if (metaA.format === 'MUSIC' && metaB.format !== 'MUSIC') return false;
+    if (metaB.format === 'MUSIC' && metaA.format !== 'MUSIC') return false;
   } else if (
     (metaA.format === 'MOVIE' && !/\b(?:movie|film)\b/i.test(metaB.raw) && metaB.format === 'TV') ||
     (metaB.format === 'MOVIE' && !/\b(?:movie|film)\b/i.test(metaA.raw) && metaA.format === 'TV')

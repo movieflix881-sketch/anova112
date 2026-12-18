@@ -10,6 +10,11 @@ export interface HomeSectionCacheItem {
 
 export interface HomeSnapshot {
   top10Anime: Anime[];
+  zanixDiscoveryAnime?: Anime[];
+  ovaAnime?: Anime[];
+  onaAnime?: Anime[];
+  specialAnime?: Anime[];
+  shortAnime?: Anime[];
   justInCartoonsAnime: Anime[];
   mustWatchFilmsAnime: Anime[];
   dynamicSectionsList: HomeSectionCacheItem[];
@@ -41,6 +46,11 @@ export function readHomeSnapshot(): HomeSnapshot | null {
     if (parsed && typeof parsed === 'object') {
       memoryHomeSnapshot = {
         top10Anime: Array.isArray(parsed.top10Anime) ? parsed.top10Anime : [],
+        zanixDiscoveryAnime: Array.isArray(parsed.zanixDiscoveryAnime) ? parsed.zanixDiscoveryAnime : [],
+        ovaAnime: Array.isArray(parsed.ovaAnime) ? parsed.ovaAnime : [],
+        onaAnime: Array.isArray(parsed.onaAnime) ? parsed.onaAnime : [],
+        specialAnime: Array.isArray(parsed.specialAnime) ? parsed.specialAnime : [],
+        shortAnime: Array.isArray(parsed.shortAnime) ? parsed.shortAnime : [],
         justInCartoonsAnime: Array.isArray(parsed.justInCartoonsAnime) ? parsed.justInCartoonsAnime : [],
         mustWatchFilmsAnime: Array.isArray(parsed.mustWatchFilmsAnime) ? parsed.mustWatchFilmsAnime : [],
         dynamicSectionsList: Array.isArray(parsed.dynamicSectionsList) ? parsed.dynamicSectionsList : [],
@@ -60,6 +70,11 @@ export function readHomeSnapshot(): HomeSnapshot | null {
 export function writeHomeSnapshot(partial: Partial<HomeSnapshot>): HomeSnapshot {
   const prev = readHomeSnapshot() || {
     top10Anime: [],
+    zanixDiscoveryAnime: [],
+    ovaAnime: [],
+    onaAnime: [],
+    specialAnime: [],
+    shortAnime: [],
     justInCartoonsAnime: [],
     mustWatchFilmsAnime: [],
     dynamicSectionsList: [],
@@ -71,6 +86,11 @@ export function writeHomeSnapshot(partial: Partial<HomeSnapshot>): HomeSnapshot 
 
   const next: HomeSnapshot = {
     top10Anime: partial.top10Anime ?? prev.top10Anime,
+    zanixDiscoveryAnime: partial.zanixDiscoveryAnime ?? prev.zanixDiscoveryAnime ?? [],
+    ovaAnime: partial.ovaAnime ?? prev.ovaAnime ?? [],
+    onaAnime: partial.onaAnime ?? prev.onaAnime ?? [],
+    specialAnime: partial.specialAnime ?? prev.specialAnime ?? [],
+    shortAnime: partial.shortAnime ?? prev.shortAnime ?? [],
     justInCartoonsAnime: partial.justInCartoonsAnime ?? prev.justInCartoonsAnime,
     mustWatchFilmsAnime: partial.mustWatchFilmsAnime ?? prev.mustWatchFilmsAnime,
     dynamicSectionsList: partial.dynamicSectionsList ?? prev.dynamicSectionsList,

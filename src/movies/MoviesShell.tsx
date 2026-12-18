@@ -50,7 +50,7 @@ export const MoviesShell: React.FC = () => {
               AnOvA <span className="text-sky-400">Movies &amp; Series</span>
             </Link>
             <p className="text-xs text-slate-400">
-              Multi-language cinema &amp; prestige series experience · Mock catalog preview
+              AnOvA Movies &amp; TV Series · Powered by AnOvA Movie API
             </p>
           </div>
 

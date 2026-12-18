@@ -302,10 +302,14 @@ export const PlayerAudioServerSwitcher: React.FC<PlayerAudioServerSwitcherProps>
                         const isSelected = selectedServerId === srvItem.id;
                         const isItemBusy = switchingServerId === srvItem.id;
                         const srvDlUrl = resolveServerDownloadUrl(srvItem);
+                        const isCfProtected =
+                          srvItem.status === 'cloudflare_protected' ||
+                          Boolean(srvItem.cloudflareProtected);
                         const isHlsServer =
-                          srvItem.playbackType === 'hls' ||
-                          section.key === 'sub' ||
-                          (section.key !== 'embed' && srvItem.playbackType !== 'iframe');
+                          !isCfProtected &&
+                          (srvItem.playbackType === 'hls' ||
+                            section.key === 'sub' ||
+                            (section.key !== 'embed' && srvItem.playbackType !== 'iframe'));
                         return (
                           <div
                             key={`${section.key}-${srvItem.id}-${srvIdx}`}
@@ -321,6 +325,11 @@ export const PlayerAudioServerSwitcher: React.FC<PlayerAudioServerSwitcherProps>
                             <button
                               type="button"
                               data-testid={`server-btn-${srvItem.id}`}
+                              title={
+                                isCfProtected
+                                  ? 'Cloudflare-protected embed (not a direct HLS stream)'
+                                  : undefined
+                              }
                               onClick={() => onSelectServer(srvItem)}
                               className={cn(
                                 'min-h-[34px] sm:min-h-[36px] inline-flex items-center gap-1.5 text-xs cursor-pointer select-none active:scale-[0.98] whitespace-nowrap py-1.5',
@@ -335,6 +344,11 @@ export const PlayerAudioServerSwitcher: React.FC<PlayerAudioServerSwitcherProps>
                                 />
                               )}
                               <span className="whitespace-nowrap">{displayLabel}</span>
+                              {isCfProtected && (
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                                  CF
+                                </span>
+                              )}
                               {isHlsServer && (
                                 <span
                                   className={cn(

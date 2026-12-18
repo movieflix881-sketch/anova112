@@ -1,4 +1,6 @@
-export type ApiProviderKey = 'anivault' | 'anivexa' | 'renime';
+export type ApiProviderKey = 'anivault' | 'anivexa' | 'renime' | 'zanix' | 'movie_api';
+
+export type ProviderHealthState = 'online' | 'degraded' | 'offline';
 
 export interface ProviderErrorEvent {
   timestamp: number;
@@ -10,10 +12,16 @@ export interface ProviderErrorEvent {
 export interface ApiAdapterTelemetry {
   id: ApiProviderKey;
   name: string;
+  category: 'anime' | 'movies_tv';
   baseUrl: string;
   docsUrl: string;
+  configured: boolean;
+  configSource?: 'default' | 'env' | 'admin_config' | 'unconfigured';
+  pm2Process?: string;
+  defaultPort?: number;
   enabled: boolean;
   healthy: boolean;
+  healthState: ProviderHealthState;
   status: number;
   lastCheckedAt: number | null;
   lastSuccessAt: number | null;
@@ -24,16 +32,20 @@ export interface ApiAdapterTelemetry {
   failedRequests: number;
   partialFallbackCount: number; // e.g., API 1 HTTP 206 dub->sub fallback count
   supportedProviders: string[];
+  features: string[];
   recentErrors: ProviderErrorEvent[];
 }
 
 export interface AdapterHealthCheckResult {
   id: ApiProviderKey;
   ok: boolean;
+  configured?: boolean;
+  healthState?: ProviderHealthState;
   status: number;
   latencyMs: number;
   baseUrl: string;
   providers: string[];
+  features?: string[];
   details?: any;
   error?: string;
 }

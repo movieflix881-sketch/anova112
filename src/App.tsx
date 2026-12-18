@@ -12,19 +12,64 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useAppStore } from "./store";
 import { syncComments, trackUserLogin, trackUserHeartbeat, trackUserLogout } from "./lib/firebaseSync";
 import { useAuthSession } from "./lib/authSession";
-import { isAiAssistantEnabled } from "./lib/api";
+import { isAiAssistantEnabled, fetchServerAiAssistantStatus } from "./lib/api";
 
-const Landing = lazy(() => import("./pages/Landing").then((m) => ({ default: m.Landing })));
-const Search = lazy(() => import("./pages/Search").then((m) => ({ default: m.Search })));
-const Detail = lazy(() => import("./pages/Detail").then((m) => ({ default: m.Detail })));
-const Watch = lazy(() => import("./pages/Watch").then((m) => ({ default: m.Watch })));
-const Download = lazy(() => import("./pages/Download").then((m) => ({ default: m.Download })));
-const Profile = lazy(() => import("./pages/Profile").then((m) => ({ default: m.Profile })));
-const Discover = lazy(() => import("./pages/Discover").then((m) => ({ default: m.Discover })));
-const Network = lazy(() => import("./pages/Network").then((m) => ({ default: m.Network })));
-const Admin = lazy(() => import("./pages/Admin").then((m) => ({ default: m.Admin })));
-const MoviesShell = lazy(() => import("./movies/MoviesShell").then((m) => ({ default: m.MoviesShell })));
-const CartoonShell = lazy(() => import("./cartoon/CartoonShell").then((m) => ({ default: m.CartoonShell })));
+const CHUNK_RELOAD_STORAGE_KEY = "anova_chunk_reload_at";
+const CHUNK_RELOAD_WINDOW_MS = 15_000;
+
+function isChunkLoadError(error: unknown): boolean {
+  const msg = String((error as any)?.message || error || "");
+  return (
+    /importing a module script failed/i.test(msg) ||
+    /failed to fetch dynamically imported module/i.test(msg) ||
+    /error loading dynamically imported module/i.test(msg) ||
+    /loading chunk [\d]+ failed/i.test(msg) ||
+    /chunkloaderror/i.test(msg)
+  );
+}
+
+function triggerSingleChunkReload(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY) || "0");
+    const now = Date.now();
+    if (!lastReload || now - lastReload > CHUNK_RELOAD_WINDOW_MS) {
+      sessionStorage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    window.location.reload();
+    return true;
+  }
+  return false;
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(() =>
+    factory().catch((err) => {
+      if (isChunkLoadError(err) && triggerSingleChunkReload()) {
+        // Keep Suspense fallback visible while the browser reloads fresh index.html + chunks
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw err;
+    })
+  );
+}
+
+const Landing = lazyWithRetry(() => import("./pages/Landing").then((m) => ({ default: m.Landing })));
+const Search = lazyWithRetry(() => import("./pages/Search").then((m) => ({ default: m.Search })));
+const Detail = lazyWithRetry(() => import("./pages/Detail").then((m) => ({ default: m.Detail })));
+const Watch = lazyWithRetry(() => import("./pages/Watch").then((m) => ({ default: m.Watch })));
+const Download = lazyWithRetry(() => import("./pages/Download").then((m) => ({ default: m.Download })));
+const Profile = lazyWithRetry(() => import("./pages/Profile").then((m) => ({ default: m.Profile })));
+const Discover = lazyWithRetry(() => import("./pages/Discover").then((m) => ({ default: m.Discover })));
+const Network = lazyWithRetry(() => import("./pages/Network").then((m) => ({ default: m.Network })));
+const Admin = lazyWithRetry(() => import("./pages/Admin").then((m) => ({ default: m.Admin })));
+const MoviesShell = lazyWithRetry(() => import("./movies/MoviesShell").then((m) => ({ default: m.MoviesShell })));
+const CartoonShell = lazyWithRetry(() => import("./cartoon/CartoonShell").then((m) => ({ default: m.CartoonShell })));
 
 function AppSyncWrapper({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -105,22 +150,36 @@ function ScrollToTop() {
 
 function MainLayout() {
   const location = useLocation();
+  const authSession = useAuthSession();
   const isLanding = location.pathname === "/landing";
   const isMoviesRoute = location.pathname.startsWith("/movies");
   const isDownloadRoute = location.pathname.startsWith("/download/");
   const [aiEnabled, setAiEnabled] = React.useState<boolean>(() => isAiAssistantEnabled());
 
   useEffect(() => {
+    let active = true;
     const syncAi = () => setAiEnabled(isAiAssistantEnabled());
+    const handlePreloadError = (event: Event) => {
+      event.preventDefault();
+      triggerSingleChunkReload();
+    };
     window.addEventListener("anova_ai_enabled_changed", syncAi);
     window.addEventListener("anova_content_settings_changed", syncAi);
     window.addEventListener("storage", syncAi);
+    window.addEventListener("vite:preloadError", handlePreloadError);
+
+    fetchServerAiAssistantStatus().then((serverVal) => {
+      if (active) setAiEnabled(serverVal);
+    });
+
     return () => {
+      active = false;
       window.removeEventListener("anova_ai_enabled_changed", syncAi);
       window.removeEventListener("anova_content_settings_changed", syncAi);
       window.removeEventListener("storage", syncAi);
+      window.removeEventListener("vite:preloadError", handlePreloadError);
     };
-  }, []);
+  }, [authSession.uid]);
 
   return (
     <div className="min-h-screen bg-bg text-white selection:bg-primary selection:text-black flex flex-col justify-between w-full max-w-full">

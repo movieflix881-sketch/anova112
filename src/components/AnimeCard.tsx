@@ -26,12 +26,13 @@ interface AnimeCardProps {
 function normalizeDisplayFormat(rawType?: string, rawFormat?: string, categories?: Record<string, boolean>): string {
   if (categories?.['movies'] === true || categories?.['movie'] === true) return 'MOVIE';
   const norm = normalizeAnimeFormat(rawFormat || rawType);
+  if (norm === 'TV_SHORT') return 'SHORT';
   if (norm) return norm;
   const upper = String(rawFormat || rawType || '').trim().toUpperCase();
   if (upper === 'SERIES' || upper === 'ANIME') return 'TV';
-  if (upper === 'TV_SHORT') return 'SPECIAL';
+  if (upper === 'TV_SHORT') return 'SHORT';
   if (upper === 'FILM') return 'MOVIE';
-  if (['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].includes(upper)) return upper;
+  if (['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(upper)) return upper;
   return 'TV';
 }
 

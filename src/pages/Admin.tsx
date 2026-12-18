@@ -32,7 +32,13 @@ import {
   addCustomEpisodesBatch,
   updateAnimeEpisodesCount
 } from '../lib/firebaseSync';
-import { clearAnimeCaches, isAiAssistantEnabled, setLocalAiAssistantEnabled } from '../lib/api';
+import {
+  clearAnimeCaches,
+  isAiAssistantEnabled,
+  setLocalAiAssistantEnabled,
+  fetchServerAiAssistantStatus,
+  updateServerAiAssistantStatus,
+} from '../lib/api';
 import { toast } from 'sonner';
 import { 
   filterVideoForImport, 
@@ -189,36 +195,58 @@ export function AiAssistantToggle() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const handler = () => {
       setEnabled(isAiAssistantEnabled());
     };
     window.addEventListener('storage', handler);
     window.addEventListener('anova_ai_enabled_changed', handler);
     window.addEventListener('anova_content_settings_changed', handler);
+
+    fetchServerAiAssistantStatus().then((serverVal) => {
+      if (active) setEnabled(serverVal);
+    });
+
     return () => {
+      active = false;
       window.removeEventListener('storage', handler);
       window.removeEventListener('anova_ai_enabled_changed', handler);
       window.removeEventListener('anova_content_settings_changed', handler);
     };
   }, []);
 
-  const handleToggle = () => {
+  const handleToggle = async () => {
+    if (saving) return;
+    const prevVal = enabled;
     const nextVal = !enabled;
     setEnabled(nextVal);
-    setLocalAiAssistantEnabled(nextVal);
+    setSaving(true);
 
-    if (isFirebaseConfigured && db) {
-      setSaving(true);
-      set(ref(db, 'globalContentSettings/aiEnabled'), nextVal)
-        .catch(() => {})
-        .finally(() => setSaving(false));
+    try {
+      const idToken = await getFirebaseIdToken().catch(() => null);
+      const result = await updateServerAiAssistantStatus(nextVal, idToken);
+      if (!result.ok) {
+        setEnabled(prevVal);
+        setLocalAiAssistantEnabled(prevVal);
+        toast.error(result.error || 'Failed to save AI Assistant status on server.');
+        return;
+      }
+
+      if (isFirebaseConfigured && db) {
+        try {
+          await set(ref(db, 'globalContentSettings/aiEnabled'), result.aiEnabled);
+        } catch (_) {}
+      }
+
+      setEnabled(result.aiEnabled);
+      toast.success(
+        result.aiEnabled
+          ? 'AnOvA AI Assistant is now ON across the website'
+          : 'AnOvA AI Assistant is OFF and will stay OFF until you turn it ON again'
+      );
+    } finally {
+      setSaving(false);
     }
-
-    toast.success(
-      nextVal
-        ? 'AnOvA AI Assistant is now ON across the website'
-        : 'AnOvA AI Assistant has been turned OFF'
-    );
   };
 
   return (
@@ -1666,7 +1694,7 @@ export function Admin() {
           hideRegionLocked: !!val.hideRegionLocked,
           hidePrivatePlaylists: !!val.hidePrivatePlaylists,
           hidePlaybackRestricted: !!val.hidePlaybackRestricted,
-          aiEnabled: val.aiEnabled !== false
+          aiEnabled: typeof val.aiEnabled === 'boolean' ? val.aiEnabled : isAiAssistantEnabled()
         });
       }
     });
@@ -4896,7 +4924,7 @@ export function Admin() {
 
                   <button
                     onClick={async () => {
-                      const updated = { ...globalSettings, myDatabase: !globalSettings.myDatabase };
+                      const updated = { ...globalSettings, myDatabase: !globalSettings.myDatabase, aiEnabled: isAiAssistantEnabled() };
                       await set(ref(db, 'globalContentSettings'), updated);
                       clearAnimeCaches();
                     }}
@@ -4950,7 +4978,7 @@ export function Admin() {
                   <button
                     onClick={async () => {
                       const nextState = globalSettings.animeSdk === false ? true : false;
-                      const updated = { ...globalSettings, animeSdk: nextState, fourAnimo: nextState };
+                      const updated = { ...globalSettings, animeSdk: nextState, fourAnimo: nextState, aiEnabled: isAiAssistantEnabled() };
                       await set(ref(db, 'globalContentSettings'), updated);
                       clearAnimeCaches();
                       toast.success(`Official EmnexAnime API ${nextState ? 'enabled' : 'disabled'}!`);
@@ -5006,7 +5034,7 @@ export function Admin() {
 
                   <button
                     onClick={async () => {
-                      const updated = { ...globalSettings, imported: !globalSettings.imported };
+                      const updated = { ...globalSettings, imported: !globalSettings.imported, aiEnabled: isAiAssistantEnabled() };
                       await set(ref(db, 'globalContentSettings'), updated);
                       clearAnimeCaches();
                     }}
@@ -5213,7 +5241,8 @@ export function Admin() {
                             onClick={async () => {
                               const updated = {
                                 ...globalSettings,
-                                [item.key]: !isChecked
+                                [item.key]: !isChecked,
+                                aiEnabled: isAiAssistantEnabled()
                               };
                               await set(ref(db, 'globalContentSettings'), updated);
                               clearAnimeCaches();

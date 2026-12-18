@@ -53,8 +53,16 @@ let currentSnapshot: AuthSessionSnapshot = {
 };
 
 const listeners = new Set<(snap: AuthSessionSnapshot) => void>();
+const logoutCleanups = new Set<() => Promise<void> | void>();
 let initialized = false;
 let verifyInFlight: Promise<ServerSuperAdminStatus> | null = null;
+
+export function registerAuthLogoutCleanup(fn: () => Promise<void> | void): () => void {
+  logoutCleanups.add(fn);
+  return () => {
+    logoutCleanups.delete(fn);
+  };
+}
 
 function emit(next: Partial<AuthSessionSnapshot>) {
   currentSnapshot = { ...currentSnapshot, ...next };
@@ -342,6 +350,11 @@ export async function sendFirebasePasswordReset(
 }
 
 export async function logoutFirebaseAuth(): Promise<void> {
+  if (logoutCleanups.size > 0) {
+    await Promise.allSettled(
+      Array.from(logoutCleanups).map((cleanup) => Promise.resolve().then(() => cleanup()))
+    );
+  }
   if (auth) {
     try {
       await signOut(auth);

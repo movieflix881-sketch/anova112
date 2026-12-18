@@ -12,6 +12,12 @@ import { RealLoaderOverlay } from '../components/RealLoaderOverlay';
 import { AnimeLowerSections } from '../components/AnimeLowerSections';
 import { PlayerSettingsOverlay, type AvailableStreamAudioOption } from '../components/PlayerSettingsOverlay';
 import { PlayerAudioServerSwitcher } from '../components/PlayerAudioServerSwitcher';
+import {
+  getZanixAnimeDetail,
+  getZanixAnimeEpisodes,
+  mapZanixDetailToAnime,
+  mapZanixEpisodesToEpisodes,
+} from '../lib/zanixApi';
 import { logWatchEvent, saveEpisodeOverlaySettings } from '../lib/firebaseSync';
 import { db, isFirebaseConfigured } from '../lib/firebase';
 import { ref, onValue, get } from '@firebase/database';
@@ -76,6 +82,7 @@ const toProxiedEmbedUrl = (url: string): string => {
   if (
     clean.includes('/api/sdk/proxy') ||
     clean.includes('/api/anivault/proxy') ||
+    clean.includes('/api/zanix/proxy') ||
     clean.includes('/api/proxy/hls') ||
     clean.includes('/api/proxy/video') ||
     clean.includes('/hls') ||
@@ -114,6 +121,7 @@ export function getStreamSourceType(url: string | null | undefined): 'youtube' |
   if (
     clean.includes('/api/sdk/proxy') ||
     clean.includes('/api/anivault/proxy') ||
+    clean.includes('/api/zanix/proxy') ||
     clean.includes('/api/proxy/hls') ||
     clean.includes('/api/proxy/video') ||
     clean.includes('/hls') ||
@@ -135,10 +143,11 @@ export function isValidEmbedUrl(url: string | null | undefined, _isCustom: boole
   const clean = url.trim().toLowerCase();
   if (!clean || clean === 'about:blank' || clean.startsWith('javascript:')) return false;
 
-  // Self-Hosted AniVault/Anivexa/ReNime & Anime SDK stream URLs
+  // Self-Hosted AniVault/Anivexa/ReNime/Zanix & Anime SDK stream URLs
   if (
     clean.includes('/api/sdk/proxy') ||
     clean.includes('/api/anivault/proxy') ||
+    clean.includes('/api/zanix/proxy') ||
     clean.includes('/api/proxy/hls') ||
     clean.includes('/api/proxy/video') ||
     clean.includes('/hls') ||
@@ -1134,6 +1143,29 @@ export function Watch() {
   const isManualServerSelectRef = React.useRef(false);
   const [failedServerUrls, setFailedServerUrls] = useState<string[]>([]);
 
+  // Track Zanix anime ID hint (if navigated from a Zanix card) so unified categorized-servers merges Zanix alongside AniVault, Anivexa & ReNime
+  const [zanixMatchedAnimeId, setZanixMatchedAnimeId] = useState<string>(() => {
+    const zParam = (searchParams.get('zanixId') || '').trim().replace(/^zanix-/i, '');
+    if (zParam) return zParam;
+    if (id && id.startsWith('zanix-')) return id.slice(6);
+    const stateZanix = String(location.state?.anime?.zanixId || '').trim().replace(/^zanix-/i, '');
+    return stateZanix || '';
+  });
+
+  // Sync Zanix ID hint whenever the user navigates to a different anime Watch route
+  useEffect(() => {
+    const zParam = (searchParams.get('zanixId') || '').trim().replace(/^zanix-/i, '');
+    const nextZanixId =
+      zParam ||
+      (id && id.startsWith('zanix-') ? id.slice(6) : '') ||
+      String(location.state?.anime?.zanixId || '').trim().replace(/^zanix-/i, '');
+    setZanixMatchedAnimeId(nextZanixId);
+    const prov = (searchParams.get('provider') || '').trim().toLowerCase();
+    if (prov === 'zanix' || Boolean(id && id.startsWith('zanix-'))) {
+      preferredServerNameRef.current = 'Zanix • R-Cloud';
+    }
+  }, [id]);
+
   // Clear any legacy failed server records from localStorage on mount
   useEffect(() => {
     try {
@@ -1387,12 +1419,14 @@ export function Watch() {
     const matched = fallbackAnimes.find(a => String(a.id) === String(id));
     const targetAnime = initAnime || (matched && candidateMatchesLockedIdentity(matched, lockedIdentityRef.current) ? matched : null);
     if (targetAnime) {
-      const isMovie = (targetAnime.type && String(targetAnime.type).toLowerCase().includes('movie')) ||
+      const fmtUpper = String(targetAnime.format || targetAnime.type || '').toUpperCase();
+      const isMovie = fmtUpper === 'MOVIE' || fmtUpper.includes('MOVIE') ||
                       targetAnime.categories?.movies === true;
-      const totalEp = isMovie ? 1 : Number(targetAnime.episodes?.eps || targetAnime.episodes?.sub || targetAnime.episodes || targetAnime.totalEpisodes || 24);
+      const isSingleMusic = fmtUpper === 'MUSIC' && (!targetAnime.episodes || Number(targetAnime.episodes) <= 1);
+      const totalEp = isMovie || isSingleMusic ? 1 : Number(targetAnime.episodes?.eps || targetAnime.episodes?.sub || targetAnime.episodes || targetAnime.totalEpisodes || 24);
       const eps = [];
       for (let i = 1; i <= Math.min(totalEp || 24, 200); i++) {
-        eps.push({ id: `${id}-ep-${i}`, number: i, title: isMovie ? 'Full Movie' : `Episode ${i}` });
+        eps.push({ id: `${id}-ep-${i}`, number: i, title: isMovie ? 'Full Movie' : isSingleMusic ? 'Music Video' : `Episode ${i}` });
       }
       return normalizeAndCleanEpisodes(eps, targetAnime.type);
     }
@@ -1432,12 +1466,14 @@ export function Watch() {
         const matched = fallbackAnimes.find(a => String(a.id) === String(id));
         const targetAnime = initialAnime || (matched && candidateMatchesLockedIdentity(matched, identityHints) ? matched : null);
         if (targetAnime) {
-          const isMovie = (targetAnime.type && String(targetAnime.type).toLowerCase().includes('movie')) ||
+          const fmtUpper = String(targetAnime.format || targetAnime.type || '').toUpperCase();
+          const isMovie = fmtUpper === 'MOVIE' || fmtUpper.includes('MOVIE') ||
                           targetAnime.categories?.movies === true;
-          const totalEp = isMovie ? 1 : Number(targetAnime.episodes?.eps || targetAnime.episodes?.sub || targetAnime.episodes || targetAnime.totalEpisodes || 12);
+          const isSingleMusic = fmtUpper === 'MUSIC' && (!targetAnime.episodes || Number(targetAnime.episodes) <= 1);
+          const totalEp = isMovie || isSingleMusic ? 1 : Number(targetAnime.episodes?.eps || targetAnime.episodes?.sub || targetAnime.episodes || targetAnime.totalEpisodes || 12);
           const eps = [];
           for (let i = 1; i <= Math.min(totalEp || 12, 200); i++) {
-            eps.push({ id: `${id}-ep-${i}`, number: i, title: isMovie ? 'Full Movie' : `Episode ${i}` });
+            eps.push({ id: `${id}-ep-${i}`, number: i, title: isMovie ? 'Full Movie' : isSingleMusic ? 'Music Video' : `Episode ${i}` });
           }
           return normalizeAndCleanEpisodes(eps, targetAnime.type);
         }
@@ -2341,6 +2377,10 @@ export function Watch() {
   // Official Anime SDK initial stream + subtitle resolver (per episode & initial/fallback language)
   useEffect(() => {
     if (!id) return;
+    if (String(id).toLowerCase().startsWith('zanix-')) {
+      setIsResolvingSdkStream(false);
+      return;
+    }
     if (skipNextFullResolveRef.current) {
       skipNextFullResolveRef.current = false;
       return;
@@ -2533,16 +2573,20 @@ export function Watch() {
     return () => controller.abort();
   }, [id, episode, audio, isCustomEpisode, customPlayerUrl, activeAnime?.title, activeAnime?.malId, activeAnime?.mal_id, activeAnime?.anilistId, activeAnime?.al_id, activeAnime?.type, activeAnime?.format, isAnimeInfoSettled, sdkRetryCounter, mergeAndResolveSubtitles, doesUpstreamPayloadMatchLockedAnime]);
 
-  // Background prefetch next episode via Anime SDK
+  // Background prefetch next episode via Anime SDK (only for multi-episode AniVault playback)
   useEffect(() => {
     if (!id || !episode || !audio || isCustomEpisode) return;
+    if (String(id).toLowerCase().startsWith('zanix-')) return;
+    const fmt = String(activeAnime?.format || activeAnime?.type || '').toUpperCase();
+    if (fmt === 'MOVIE' || (fmt === 'MUSIC' && episodes.length <= 1)) return;
     if (!perfSettings.backgroundPreload && !perfSettings.smartPrefetch) return;
     const nextEp = Number(episode) + 1;
+    if (episodes.length > 0 && nextEp > episodes.length) return;
     const timer = setTimeout(() => {
       prefetchEpisodeStream(id, nextEp, audio, activeAnime?.title).catch(() => {});
     }, 3500);
     return () => clearTimeout(timer);
-  }, [id, episode, audio, activeAnime?.title, isCustomEpisode, perfSettings.backgroundPreload, perfSettings.smartPrefetch]);
+  }, [id, episode, audio, activeAnime?.title, activeAnime?.format, activeAnime?.type, episodes.length, isCustomEpisode, perfSettings.backgroundPreload, perfSettings.smartPrefetch]);
 
   function isPlaceholderServerLabelUi(raw: any): boolean {
     const s = String(raw || '').trim().toLowerCase();
@@ -2893,7 +2937,8 @@ export function Watch() {
       !/\.(m3u8|mp4|webm|mkv)(?:\?|$)/i.test(activePlaybackUrl) &&
       !activePlaybackUrl.includes('/api/proxy/hls') &&
       !activePlaybackUrl.includes('/api/proxy/video') &&
-      !activePlaybackUrl.includes('/api/anivault/proxy')
+      !activePlaybackUrl.includes('/api/anivault/proxy') &&
+      !activePlaybackUrl.includes('/api/zanix/proxy')
     ) {
       return 'embed';
     }
@@ -3521,13 +3566,17 @@ export function Watch() {
 
   const catServersReqSeqRef = useRef(0);
 
-  // Fetch AniVault Categorized Servers once per anime/episode (returns SUB + English Dub + Hindi Dub + Korean Dub + Embed together)
+  // Fetch unified Categorized Servers once per anime/episode (returns AniVault + Anivexa + ReNime + Zanix across SUB, DUB, Multi-Audio & Embeds)
   useEffect(() => {
     const title = cleanWatchTitle(activeAnime?.title || lockedIdentityRef.current?.title);
     const malNumeric = toPositiveNumericId(activeAnime?.malId ?? activeAnime?.mal_id ?? lockedIdentityRef.current?.malId);
     const alNumeric = toPositiveNumericId(activeAnime?.anilistId ?? activeAnime?.al_id ?? lockedIdentityRef.current?.anilistId);
     const formatVal = activeAnime?.format || activeAnime?.type || lockedIdentityRef.current?.format || lockedIdentityRef.current?.type;
-    if (!title && !alNumeric && !malNumeric && !isAnimeInfoSettled) {
+    const zanixIdVal =
+      zanixMatchedAnimeId ||
+      String(activeAnime?.zanixId || lockedIdentityRef.current?.zanixId || searchParams.get('zanixId') || '').trim().replace(/^zanix-/i, '') ||
+      (id && String(id).toLowerCase().startsWith('zanix-') ? String(id).slice(6).trim() : '');
+    if (!title && !alNumeric && !malNumeric && !zanixIdVal && !isAnimeInfoSettled) {
       return;
     }
 
@@ -3559,6 +3608,7 @@ export function Watch() {
         id: id ? String(id) : undefined,
         malId: malNumeric,
         anilistId: alNumeric,
+        zanixId: zanixIdVal || undefined,
         format: formatVal ? String(formatVal) : undefined,
         aliases: aliasesList,
       },
@@ -3647,7 +3697,7 @@ export function Watch() {
       cancelled = true;
       ctrl.abort();
     };
-  }, [activeAnime?.title, activeAnime?.englishTitle, activeAnime?.romajiTitle, activeAnime?.japaneseTitle, activeAnime?.alternateTitles, activeAnime?.malId, activeAnime?.mal_id, activeAnime?.anilistId, activeAnime?.al_id, activeAnime?.type, activeAnime?.format, isAnimeInfoSettled, id, episode, doesUpstreamPayloadMatchLockedAnime]);
+  }, [activeAnime?.title, activeAnime?.englishTitle, activeAnime?.romajiTitle, activeAnime?.japaneseTitle, activeAnime?.alternateTitles, activeAnime?.malId, activeAnime?.mal_id, activeAnime?.anilistId, activeAnime?.al_id, activeAnime?.zanixId, activeAnime?.type, activeAnime?.format, zanixMatchedAnimeId, isAnimeInfoSettled, id, episode, doesUpstreamPayloadMatchLockedAnime]);
 
   // Sync default active AniVault server highlight with ALL discovered language groups cleanly
   useEffect(() => {
@@ -4793,35 +4843,65 @@ export function Watch() {
     };
   }, [perfSettings.dnsPrefetch, perfSettings.preconnect, activePlaybackUrl]);
 
-  // Async load anime details and episodes from Anime SDK backend + Firebase
+  // Async load anime details and episodes from Anime SDK backend + Firebase (and Zanix when opened from Zanix)
   useEffect(() => {
     if (!id) return;
 
     startTopLoading();
     const controller = new AbortController();
     const activeHints = lockedIdentityRef.current;
+    const isDirectZanixId = id.startsWith('zanix-');
+    const explicitZanixId =
+      (isDirectZanixId ? id.slice(6) : '') ||
+      String(activeHints?.zanixId || searchParams.get('zanixId') || '').replace(/^zanix-/i, '');
 
-    api.animeInfo(id, activeHints || undefined).then(async (data) => {
-      if (controller.signal.aborted) return;
-      if (currentAnimeIdRef.current !== id) return;
-      if (data) {
-        const lockedMerged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, data);
-        setAnime((prev: any) => {
-          const merged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current || prev, lockedMerged);
-          const existingTitle = cleanWatchTitle(prev?.title) || cleanWatchTitle(lockedIdentityRef.current?.title);
-          if (existingTitle && !cleanWatchTitle(merged?.title)) {
-            return { ...merged, title: existingTitle };
+    if (explicitZanixId) {
+      setZanixMatchedAnimeId(explicitZanixId);
+      Promise.all([
+        getZanixAnimeDetail(explicitZanixId, controller.signal),
+        getZanixAnimeEpisodes(explicitZanixId, controller.signal),
+      ])
+        .then(([detailRes, epsRes]) => {
+          if (controller.signal.aborted || currentAnimeIdRef.current !== id) return;
+          if (detailRes?.success && detailRes.data) {
+            const zMapped = mapZanixDetailToAnime(detailRes.data, explicitZanixId);
+            setAnime((prev: any) =>
+              prev
+                ? {
+                    ...zMapped,
+                    ...prev,
+                    title: cleanWatchTitle(prev.title) || zMapped.title,
+                    poster: prev.poster || zMapped.poster,
+                    banner: prev.banner || zMapped.banner || zMapped.poster,
+                    anilistId: prev.anilistId || zMapped.anilistId,
+                    malId: prev.malId || zMapped.malId,
+                    zanixId: explicitZanixId,
+                  }
+                : { ...zMapped, zanixId: explicitZanixId }
+            );
           }
-          return merged;
+          if (epsRes?.success && Array.isArray(epsRes.episodes) && epsRes.episodes.length > 0) {
+            setEpisodes(mapZanixEpisodesToEpisodes(epsRes.episodes));
+          }
+          if (isDirectZanixId) {
+            setIsAnimeInfoSettled(true);
+            finishTopLoading();
+          }
+        })
+        .catch(() => {
+          if (isDirectZanixId && !controller.signal.aborted) {
+            setIsAnimeInfoSettled(true);
+            finishTopLoading();
+          }
         });
-        if (lockedMerged.poster || lockedMerged.banner) {
-          await preloadAnimeMedia(lockedMerged.poster, lockedMerged.banner || lockedMerged.poster);
-        }
-      } else {
-        const fallbackTitle = cleanWatchTitle(activeHints?.title || location.state?.anime?.title || '');
-        const normalizedShow = await animeProvider.fetchAnimeById(id, fallbackTitle, activeHints || undefined).catch(() => null);
-        if (!controller.signal.aborted && currentAnimeIdRef.current === id && normalizedShow) {
-          const lockedMerged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, normalizedShow);
+    }
+
+    if (!isDirectZanixId) {
+      api.animeInfo(id, activeHints || undefined).then(async (data) => {
+        if (controller.signal.aborted) return;
+        if (currentAnimeIdRef.current !== id) return;
+        if (data) {
+          const lockedMerged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, data);
           setAnime((prev: any) => {
             const merged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current || prev, lockedMerged);
             const existingTitle = cleanWatchTitle(prev?.title) || cleanWatchTitle(lockedIdentityRef.current?.title);
@@ -4830,38 +4910,55 @@ export function Watch() {
             }
             return merged;
           });
-          if (Array.isArray(normalizedShow.episodes) && normalizedShow.episodes.length > 0) {
-            setEpisodes((prev) => (prev && prev.length > 0 ? prev : normalizedShow.episodes));
+          if (lockedMerged.poster || lockedMerged.banner) {
+            await preloadAnimeMedia(lockedMerged.poster, lockedMerged.banner || lockedMerged.poster);
+          }
+        } else {
+          const fallbackTitle = cleanWatchTitle(activeHints?.title || location.state?.anime?.title || '');
+          const normalizedShow = await animeProvider.fetchAnimeById(id, fallbackTitle, activeHints || undefined).catch(() => null);
+          if (!controller.signal.aborted && currentAnimeIdRef.current === id && normalizedShow) {
+            const lockedMerged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, normalizedShow);
+            setAnime((prev: any) => {
+              const merged = mergeWithLockedAnimeIdentity(lockedIdentityRef.current || prev, lockedMerged);
+              const existingTitle = cleanWatchTitle(prev?.title) || cleanWatchTitle(lockedIdentityRef.current?.title);
+              if (existingTitle && !cleanWatchTitle(merged?.title)) {
+                return { ...merged, title: existingTitle };
+              }
+              return merged;
+            });
+            if (Array.isArray(normalizedShow.episodes) && normalizedShow.episodes.length > 0) {
+              setEpisodes((prev) => (prev && prev.length > 0 ? prev : normalizedShow.episodes));
+            }
           }
         }
-      }
-      if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
-        setIsAnimeInfoSettled(true);
-      }
-      finishTopLoading();
-    }).catch((err) => {
-      console.error("api.animeInfo failed:", err);
-      if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
-        setIsAnimeInfoSettled(true);
-      }
-      finishTopLoading();
-    });
-
-    api.episodes(id, activeHints || undefined).then(async (data) => {
-      if (controller.signal.aborted) return;
-      if (currentAnimeIdRef.current !== id) return;
-      if (data && data.length > 0) {
-        setEpisodes(data);
-      } else {
-        const fallbackTitle = cleanWatchTitle(activeHints?.title || location.state?.anime?.title || '');
-        const normalizedShow = await animeProvider.fetchAnimeById(id, fallbackTitle, activeHints || undefined).catch(() => null);
-        if (!controller.signal.aborted && currentAnimeIdRef.current === id && Array.isArray(normalizedShow?.episodes) && normalizedShow.episodes.length > 0) {
-          setEpisodes(normalizedShow.episodes);
+        if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
+          setIsAnimeInfoSettled(true);
         }
-      }
-    }).catch((err) => {
-      console.error("api.episodes failed:", err);
-    });
+        finishTopLoading();
+      }).catch((err) => {
+        console.error("api.animeInfo failed:", err);
+        if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
+          setIsAnimeInfoSettled(true);
+        }
+        finishTopLoading();
+      });
+
+      api.episodes(id, activeHints || undefined).then(async (data) => {
+        if (controller.signal.aborted) return;
+        if (currentAnimeIdRef.current !== id) return;
+        if (data && data.length > 0) {
+          setEpisodes((prev) => (prev.some((e: any) => e?.zanixEpisodeId) ? prev : data));
+        } else {
+          const fallbackTitle = cleanWatchTitle(activeHints?.title || location.state?.anime?.title || '');
+          const normalizedShow = await animeProvider.fetchAnimeById(id, fallbackTitle, activeHints || undefined).catch(() => null);
+          if (!controller.signal.aborted && currentAnimeIdRef.current === id && Array.isArray(normalizedShow?.episodes) && normalizedShow.episodes.length > 0) {
+            setEpisodes((prev) => (prev.some((e: any) => e?.zanixEpisodeId) ? prev : normalizedShow.episodes));
+          }
+        }
+      }).catch((err) => {
+        console.error("api.episodes failed:", err);
+      });
+    }
 
     setSeasons([]);
     const seasonsParams = buildAnimeIdentityQueryParams(activeHints);

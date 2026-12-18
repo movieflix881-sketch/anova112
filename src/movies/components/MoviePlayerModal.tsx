@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
+  AlertTriangle,
   Captions,
   ChevronLeft,
   ChevronRight,
-  Pause,
-  Play,
+  Loader2,
+  RefreshCw,
   Volume2,
   X,
 } from 'lucide-react';
-import { MovieArtwork } from './MovieArtwork';
 import type { MovieAudioVariant, MovieEpisode, MovieItem } from '../types';
+import { fetchMovieStreamSources, type MovieStreamSourceResponse } from '../lib/movieApi';
 
 interface MoviePlayerModalProps {
   movie: MovieItem;
@@ -24,22 +26,35 @@ export const MoviePlayerModal: React.FC<MoviePlayerModalProps> = ({
   initialEpisode,
   onClose,
 }) => {
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [progress, setProgress] = useState(18);
-  const [quality, setQuality] = useState<'4K HDR' | '1080p HD' | '720p'>('4K HDR');
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+
   const [selectedVariant, setSelectedVariant] = useState<MovieAudioVariant>(
-    initialVariant || movie.audioVariants[0]
+    initialVariant ||
+      movie.audioVariants[0] || {
+        id: 'default',
+        label: movie.primaryLanguage || 'Original',
+        language: movie.primaryLanguage || 'Original',
+        type: 'original',
+        quality: '1080p HD',
+        audioFormat: 'Original',
+      }
   );
-  const [selectedSubtitle, setSelectedSubtitle] = useState<string>(
-    movie.subtitleLanguages[0] || 'Off'
-  );
-  const [activeEpisode, setActiveEpisode] = useState<MovieEpisode | undefined>(
-    initialEpisode
-  );
+  const [activeEpisode, setActiveEpisode] = useState<MovieEpisode | undefined>(initialEpisode);
+  const [loading, setLoading] = useState(true);
+  const [streamData, setStreamData] = useState<MovieStreamSourceResponse | null>(null);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang: string }>>([]);
+  const [activeAudioTrackId, setActiveAudioTrackId] = useState<number>(-1);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   const allEpisodes = movie.seasons?.flatMap((s) =>
     s.episodes.map((ep) => ({ ...ep, seasonNumber: s.seasonNumber }))
   );
+
+  const activeSeasonNumber =
+    (activeEpisode && allEpisodes?.find((e) => e.id === activeEpisode.id)?.seasonNumber) ||
+    (movie.mediaType === 'series' ? 1 : undefined);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -49,13 +64,87 @@ export const MoviePlayerModal: React.FC<MoviePlayerModalProps> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  // Fetch real verified HLS/MP4 stream from /api/movies/sources/:id
   useEffect(() => {
-    if (!isPlaying) return;
-    const id = window.setInterval(() => {
-      setProgress((p) => (p >= 100 ? 0 : Number((p + 0.4).toFixed(1))));
-    }, 500);
-    return () => window.clearInterval(id);
-  }, [isPlaying]);
+    let active = true;
+    setLoading(true);
+    setPlaybackError(null);
+    setHlsAudioTracks([]);
+    setActiveAudioTrackId(-1);
+
+    fetchMovieStreamSources({
+      id: movie.id,
+      mediaType: movie.mediaType,
+      season: activeSeasonNumber,
+      episode: activeEpisode?.episodeNumber,
+      language: selectedVariant.language,
+    }).then((res) => {
+      if (!active) return;
+      setStreamData(res);
+      if (!res.success || !res.streamUrl) {
+        setPlaybackError(res.error || 'No verified playable stream available for this title.');
+      }
+      setLoading(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [movie.id, movie.mediaType, activeSeasonNumber, activeEpisode?.episodeNumber, selectedVariant.language, retryTick]);
+
+  // Bind verified HLS.js or HTML5 MP4 playback
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamData?.success || !streamData.streamUrl) return;
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    const url = streamData.streamUrl;
+    if (streamData.playbackMode === 'hls') {
+      if (Hls.isSupported()) {
+        const hls = new Hls({ enableWorker: true });
+        hlsRef.current = hls;
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          const tracks = (hls.audioTracks || []).map((t, idx) => ({
+            id: typeof t.id === 'number' ? t.id : idx,
+            name: t.name || t.lang || `Track ${idx + 1}`,
+            lang: t.lang || '',
+          }));
+          setHlsAudioTracks(tracks);
+          setActiveAudioTrackId(hls.audioTrack);
+          video.play().catch(() => {});
+        });
+        hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_evt, data) => {
+          setActiveAudioTrackId(data.id);
+        });
+        hls.on(Hls.Events.ERROR, (_evt, errData) => {
+          if (errData.fatal) {
+            setPlaybackError(`HLS playback error (${errData.details || errData.type}).`);
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = url;
+        video.play().catch(() => {});
+      } else {
+        setPlaybackError('This browser does not support HLS playback.');
+      }
+    } else if (streamData.playbackMode === 'mp4') {
+      video.src = url;
+      video.play().catch(() => {});
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [streamData]);
 
   const currentEpIndex =
     activeEpisode && allEpisodes
@@ -76,11 +165,13 @@ export const MoviePlayerModal: React.FC<MoviePlayerModalProps> = ({
             <p className="font-movie-display text-sm sm:text-base font-bold text-white truncate">
               {movie.title}
               {activeEpisode
-                ? ` — Ep ${activeEpisode.episodeNumber}: ${activeEpisode.title}`
+                ? ` — S${activeSeasonNumber || 1} E${activeEpisode.episodeNumber}: ${activeEpisode.title}`
                 : ''}
             </p>
             <p className="text-xs text-slate-400 truncate">
-              {selectedVariant.label} · {selectedVariant.audioFormat} · {quality} · Subtitles: {selectedSubtitle}
+              {selectedVariant.label}
+              {streamData?.quality ? ` · ${streamData.quality}` : ''}
+              {streamData?.playbackMode ? ` · ${streamData.playbackMode.toUpperCase()}` : ''}
             </p>
           </div>
           <button
@@ -93,152 +184,153 @@ export const MoviePlayerModal: React.FC<MoviePlayerModalProps> = ({
           </button>
         </div>
 
-        {/* Simulated Cinema Canvas */}
-        <div className="relative aspect-video bg-[#03060f] overflow-hidden">
-          <MovieArtwork
-            src={movie.backdropImage || movie.posterImage}
-            alt={movie.title}
-            title={movie.title}
-            theme={movie.artworkTheme}
-            variant="backdrop"
-            className="w-full h-full"
-            showTitleInFallback={false}
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#040711] via-[#040711]/30 to-black/30" />
-
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-            <button
-              type="button"
-              onClick={() => setIsPlaying((v) => !v)}
-              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-              className="w-16 h-16 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg transition-transform hover:scale-105 cursor-pointer"
-            >
-              {isPlaying ? <Pause size={26} /> : <Play size={26} className="ml-0.5" />}
-            </button>
-            <p className="mt-4 text-sm font-semibold text-white">
-              {isPlaying ? 'Preview Stream Active' : 'Preview Paused'} · {selectedVariant.label}
-            </p>
-            <p className="mt-1 text-xs text-slate-300 max-w-md">
-              Mock cinema preview player. Ready to bind live MovieBox streams and multi-track HLS audio.
-            </p>
-          </div>
-
-          {/* Interactive Scrubber */}
-          <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 space-y-2">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={progress}
-              onChange={(e) => setProgress(Number(e.target.value))}
-              aria-label="Playback progress"
-              className="w-full accent-sky-400 cursor-pointer"
-            />
-            <div className="flex items-center justify-between text-xs text-slate-300 tabular-nums">
-              <span>{Math.round(progress)}% watched</span>
-              <span>{activeEpisode ? activeEpisode.duration : movie.runtime}</span>
+        {/* Real Verified Video Canvas */}
+        <div className="relative aspect-video bg-black overflow-hidden flex items-center justify-center">
+          {loading ? (
+            <div className="flex flex-col items-center gap-3 text-slate-300 text-sm">
+              <Loader2 size={28} className="animate-spin text-sky-400" />
+              <span>Resolving verified stream from AnOvA Movie API...</span>
             </div>
-          </div>
+          ) : playbackError || !streamData?.streamUrl ? (
+            <div className="max-w-md px-6 text-center space-y-3">
+              <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-300 flex items-center justify-center mx-auto">
+                <AlertTriangle size={22} />
+              </div>
+              <p className="text-sm font-bold text-white">Stream Unavailable</p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {playbackError || 'AnOvA Movie API did not return a playable HLS or MP4 stream.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setRetryTick((t) => t + 1)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                Retry Stream
+              </button>
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              controls
+              playsInline
+              crossOrigin="anonymous"
+              className="w-full h-full bg-black"
+            >
+              {(streamData.subtitles || []).map((sub, idx) => (
+                <track
+                  key={`${sub.url}-${idx}`}
+                  kind="subtitles"
+                  src={sub.url}
+                  srcLang={sub.lang}
+                  label={sub.label}
+                  default={idx === 0}
+                />
+              ))}
+            </video>
+          )}
         </div>
 
-        {/* Audio, Subtitles, Quality & Episode Navigation Controls */}
-        <div className="p-4 sm:p-5 bg-[#050916] border-t border-white/10 grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className="text-xs font-medium text-slate-400 flex items-center gap-1.5 mb-2">
-              <Volume2 size={14} className="text-sky-400" />
-              Audio Track
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {movie.audioVariants.map((variant) => {
-                const active = variant.id === selectedVariant.id;
-                return (
+        {/* Controls Footer — Real Audio Tracks, Variants & Episodes */}
+        <div className="p-4 sm:p-5 bg-[#050a17] border-t border-white/10 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            {/* Actual HLS Audio Tracks (only when present in manifest) */}
+            {hlsAudioTracks.length > 1 ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                  <Volume2 size={14} className="text-sky-400" />
+                  HLS Audio Tracks:
+                </span>
+                {hlsAudioTracks.map((trk) => (
+                  <button
+                    key={trk.id}
+                    type="button"
+                    onClick={() => {
+                      if (hlsRef.current) {
+                        hlsRef.current.audioTrack = trk.id;
+                        setActiveAudioTrackId(trk.id);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      activeAudioTrackId === trk.id
+                        ? 'bg-sky-500 text-slate-950 font-semibold'
+                        : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                    }`}
+                  >
+                    {trk.name}
+                  </button>
+                ))}
+              </div>
+            ) : movie.audioVariants.length > 1 ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                  <Volume2 size={14} className="text-sky-400" />
+                  Language:
+                </span>
+                {movie.audioVariants.map((variant) => (
                   <button
                     key={variant.id}
                     type="button"
                     onClick={() => setSelectedVariant(variant)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                      active
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      selectedVariant.id === variant.id
                         ? 'bg-sky-500 text-slate-950 font-semibold'
                         : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
                     }`}
                   >
                     {variant.label}
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label className="text-xs font-medium text-slate-400 flex items-center gap-1.5 mb-2">
-              <Captions size={14} className="text-sky-400" />
-              Subtitles
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {['Off', ...movie.subtitleLanguages].map((sub) => {
-                const active = sub === selectedSubtitle;
-                return (
-                  <button
-                    key={sub}
-                    type="button"
-                    onClick={() => setSelectedSubtitle(sub)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-white text-slate-950 font-semibold'
-                        : 'bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
-                    }`}
-                  >
-                    {sub}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-between gap-3">
-            <div>
-              <span className="text-xs font-medium text-slate-400 block mb-2">
-                Stream Quality
-              </span>
-              <div className="flex items-center gap-1.5">
-                {(['4K HDR', '1080p HD', '720p'] as const).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => setQuality(q)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                      quality === q
-                        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
-                        : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]'
-                    }`}
-                  >
-                    {q}
-                  </button>
                 ))}
               </div>
-            </div>
-
-            {allEpisodes && allEpisodes.length > 0 && currentEpIndex !== -1 && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={currentEpIndex <= 0}
-                  onClick={() => setActiveEpisode(allEpisodes[currentEpIndex - 1])}
-                  className="px-3 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-40 text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <ChevronLeft size={14} /> Prev Ep
-                </button>
-                <button
-                  type="button"
-                  disabled={currentEpIndex >= allEpisodes.length - 1}
-                  onClick={() => setActiveEpisode(allEpisodes[currentEpIndex + 1])}
-                  className="px-3 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-40 text-xs font-medium text-white inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                >
-                  Next Ep <ChevronRight size={14} />
-                </button>
+            ) : (
+              <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Volume2 size={14} className="text-sky-400" />
+                <span>Audio: {selectedVariant.label}</span>
               </div>
             )}
+
+            {/* Subtitles count badge (actual tracks only) */}
+            <div className="flex items-center gap-1.5 text-xs text-slate-400">
+              <Captions size={14} className="text-sky-400" />
+              <span>
+                {streamData?.subtitles && streamData.subtitles.length > 0
+                  ? `${streamData.subtitles.length} Subtitle Track${streamData.subtitles.length > 1 ? 's' : ''} Loaded`
+                  : 'No external subtitles reported'}
+              </span>
+            </div>
           </div>
+
+          {allEpisodes && allEpisodes.length > 1 && activeEpisode && (
+            <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={currentEpIndex <= 0}
+                onClick={() => {
+                  if (currentEpIndex > 0) setActiveEpisode(allEpisodes[currentEpIndex - 1]);
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronLeft size={14} />
+                Previous Episode
+              </button>
+              <span className="text-xs text-slate-400">
+                Episode {activeEpisode.episodeNumber} of {allEpisodes.length}
+              </span>
+              <button
+                type="button"
+                disabled={currentEpIndex < 0 || currentEpIndex >= allEpisodes.length - 1}
+                onClick={() => {
+                  if (currentEpIndex >= 0 && currentEpIndex < allEpisodes.length - 1) {
+                    setActiveEpisode(allEpisodes[currentEpIndex + 1]);
+                  }
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                Next Episode
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Check, Menu, Search, X } from 'lucide-react';
-import { MOCK_MOVIE_NOTIFICATIONS } from '../data/mockMovies';
 import type { MovieNotification } from '../types';
 
 interface MovieHeaderProps {
@@ -14,7 +13,7 @@ export const MovieHeader: React.FC<MovieHeaderProps> = ({ onOpenSearch }) => {
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<MovieNotification[]>(MOCK_MOVIE_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<MovieNotification[]>([]);
   const notifRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {

@@ -41,6 +41,10 @@ import {
   fetchAniVaultApiJson,
   fetchAnivexaApiJson,
   resolveAniVaultUrl,
+  discoverZanixServersForEpisode,
+  zanixResolveEpisodeAll,
+  zanixResolveSources,
+  zanixSearch,
 } from './providers/adapters/index.ts';
 import {
   sanitizeTitleText,
@@ -1536,7 +1540,12 @@ export async function aniVaultGetDirectory(params: DirectoryQueryParams = {}) {
     if (cleanType === 'MOVIE' || cleanType === 'MOVIES') {
       filtered = filtered.filter((x: any) => String(x.format || x.type || '').toUpperCase() === 'MOVIE');
     } else if (cleanType === 'TV' || cleanType === 'SERIES') {
-      filtered = filtered.filter((x: any) => String(x.format || x.type || '').toUpperCase() !== 'MOVIE');
+      filtered = filtered.filter((x: any) => {
+        const fmt = String(x.format || x.type || '').toUpperCase();
+        return fmt === 'TV' || fmt === 'SERIES' || !fmt;
+      });
+    } else if (['TV_SHORT', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(cleanType)) {
+      filtered = filtered.filter((x: any) => String(x.format || x.type || '').toUpperCase() === cleanType);
     }
     if (cleanGenre && !/^all$/i.test(cleanGenre)) {
       const gLow = cleanGenre.toLowerCase();
@@ -1550,12 +1559,130 @@ export async function aniVaultGetDirectory(params: DirectoryQueryParams = {}) {
     };
   }
 
-  const cacheKey = `av_dir_v3:${page}:${perPage}:${cleanGenre.toLowerCase()}:${cleanType}:${cleanStatus}:${cleanSeason}:${cleanYear || ''}:${cleanSort}`;
+  const cacheKey = `av_dir_v4:${page}:${perPage}:${cleanGenre.toLowerCase()}:${cleanType}:${cleanStatus}:${cleanSeason}:${cleanYear || ''}:${cleanSort}`;
   const cachedDir = getCache<{
     items: any[];
     pageInfo: { total: number; currentPage: number; lastPage: number; hasNextPage: boolean; perPage: number };
   }>(cacheKey);
   if (cachedDir) return cachedDir;
+
+  // Format-specific discovery using ONLY approved AnOvA APIs (API 1 AniVault + API 4 Zanix)
+  if (['OVA', 'ONA', 'SPECIAL', 'TV_SHORT', 'MUSIC'].includes(cleanType)) {
+    const formatSeedMap: Record<string, string[]> = {
+      OVA: ['hellsing ultimate', 'flcl', 'ova', 'noragami ova'],
+      ONA: ['cyberpunk edgerunners', 'devilman crybaby', 'ona', 'pluto'],
+      SPECIAL: ['attack on titan final chapters', 'hellsing the dawn', 'special', 'violet evergarden'],
+      TV_SHORT: ['saiki k', 'tsuredure children', 'hetalia', 'short'],
+      MUSIC: ['shelter', 'idol', 'interstella', 'music'],
+    };
+    const seeds = formatSeedMap[cleanType] || [cleanType.toLowerCase()];
+
+    try {
+      const [avBatches, zxBatches] = await Promise.all([
+        Promise.all(seeds.map((q) => aniVaultSearchPaged(q, 15, 1).catch(() => ({ items: [] as any[] })))),
+        Promise.all(seeds.slice(0, 3).map((q) => zanixSearch(q, 1).catch(() => ({ ok: false, results: [] as any[] })))),
+      ]);
+
+      const merged = new Map<string, any>();
+      const pushCandidate = (item: any) => {
+        if (!item || !item.title) return;
+        const normFmt = normalizeAnimeFormat(item.format || item.type);
+        if (normFmt !== cleanType) return;
+        const alId = Number(item.anilistId || item.al_id || 0) || 0;
+        const malId = Number(item.malId || item.mal_id || 0) || 0;
+        const titleKey = normalizeHomeMatchTitle(item.title);
+        const dedupeKey = alId > 0 ? `al:${alId}` : malId > 0 ? `mal:${malId}` : `t:${titleKey}`;
+        if (!dedupeKey) return;
+        const existing = merged.get(dedupeKey);
+        if (!existing) {
+          merged.set(dedupeKey, { ...item, format: cleanType, type: cleanType });
+        } else {
+          // Merge Zanix ID / poster / dub flags onto canonical AniVault card without duplicating
+          merged.set(dedupeKey, {
+            ...existing,
+            poster: existing.poster || item.poster,
+            image: existing.image || item.image || item.poster,
+            banner: existing.banner || item.banner || existing.poster || item.poster,
+            zanixId: existing.zanixId || item.zanixId,
+            zanixSlug: existing.zanixSlug || item.zanixSlug,
+            subAvailable: Boolean(existing.subAvailable || item.subAvailable),
+            dubAvailable: Boolean(existing.dubAvailable || item.dubAvailable),
+            episodes: existing.episodes || item.episodes,
+          });
+        }
+      };
+
+      for (const batch of avBatches) {
+        for (const it of batch.items || []) pushCandidate(it);
+      }
+
+      for (const zBatch of zxBatches) {
+        for (const z of zBatch.results || []) {
+          const zAl = z.anilistId && z.anilistId > 0 ? Number(z.anilistId) : undefined;
+          const zMal = z.malId && z.malId > 0 ? Number(z.malId) : undefined;
+          pushCandidate({
+            id: zAl ? String(zAl) : `zanix-${z.id}`,
+            anilistId: zAl,
+            al_id: zAl,
+            malId: zMal,
+            mal_id: zMal,
+            title: z.title,
+            japaneseTitle: z.japaneseTitle,
+            poster: z.poster || '',
+            image: z.poster || '',
+            banner: z.poster || '',
+            type: z.format || cleanType,
+            format: z.format || cleanType,
+            episodes: z.totalEpisodes || z.subCount || z.dubCount || undefined,
+            year: z.year || undefined,
+            rating: z.rating || undefined,
+            subAvailable: Boolean(z.subAvailable ?? (z.subCount && z.subCount > 0)),
+            dubAvailable: Boolean(z.dubAvailable ?? (z.dubCount && z.dubCount > 0)),
+            provider: 'zanix',
+            zanixId: z.id,
+            zanixSlug: z.slug,
+          });
+        }
+      }
+
+      let mappedFormatItems = Array.from(merged.values());
+      if (cleanGenre && !/^all$/i.test(cleanGenre)) {
+        const gLow = cleanGenre.toLowerCase();
+        mappedFormatItems = mappedFormatItems.filter(
+          (x) => !Array.isArray(x.genres) || x.genres.length === 0 || x.genres.some((g: any) => String(g).toLowerCase().includes(gLow))
+        );
+      }
+      if (cleanYear) {
+        mappedFormatItems = mappedFormatItems.filter((x) => !x.year || Number(x.year) === cleanYear);
+      }
+      if (cleanSort === 'title' || cleanSort === 'az') {
+        mappedFormatItems.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+      } else if (cleanSort === 'score' || cleanSort === 'top_rated' || cleanSort === 'rating') {
+        mappedFormatItems.sort((a, b) => Number(b.rating || b.score || 0) - Number(a.rating || a.score || 0));
+      }
+
+      if (mappedFormatItems.length > 0) {
+        const start = (page - 1) * perPage;
+        const sliced = mappedFormatItems.slice(start, start + perPage);
+        const total = mappedFormatItems.length;
+        const lastPage = Math.max(1, Math.ceil(total / perPage));
+        const formatResult = {
+          items: sliced,
+          pageInfo: {
+            total,
+            currentPage: page,
+            lastPage,
+            hasNextPage: page < lastPage,
+            perPage,
+          },
+        };
+        setCache(cacheKey, formatResult, 600);
+        return formatResult;
+      }
+    } catch {
+      // Fall through cleanly if upstream search is momentarily unavailable
+    }
+  }
 
   let pool: any[] = [];
   if (cleanType === 'MOVIE' || cleanType === 'MOVIES' || /^movies?$/i.test(cleanGenre)) {
@@ -1593,8 +1720,11 @@ export async function aniVaultGetDirectory(params: DirectoryQueryParams = {}) {
   if (cleanType === 'MOVIE' || cleanType === 'MOVIES') {
     pool = pool.filter((x: any) => String(x.format || x.type || '').toUpperCase() === 'MOVIE');
   } else if (cleanType === 'TV' || cleanType === 'SERIES') {
-    pool = pool.filter((x: any) => String(x.format || x.type || '').toUpperCase() !== 'MOVIE');
-  } else if (cleanType === 'OVA' || cleanType === 'ONA' || cleanType === 'SPECIAL') {
+    pool = pool.filter((x: any) => {
+      const fmt = String(x.format || x.type || 'TV').toUpperCase();
+      return fmt === 'TV' || fmt === 'SERIES';
+    });
+  } else if (['TV_SHORT', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'].includes(cleanType)) {
     pool = pool.filter((x: any) => String(x.format || x.type || '').toUpperCase() === cleanType);
   }
 
@@ -2412,13 +2542,13 @@ export interface CategorizedServerItem {
   name: string;
   category: string;
   provider: string;
-  railwaySource?: 'anivault' | 'anikoto' | 'megaplay' | 'desidub' | 'zokoanime' | 'watchanimeworld' | 'animeheaven' | 'external' | 'renime';
+  railwaySource?: 'anivault' | 'anikoto' | 'megaplay' | 'desidub' | 'zokoanime' | 'watchanimeworld' | 'animeheaven' | 'external' | 'renime' | 'zanix';
   railwayServerName?: string;
   type: 'sub' | 'dub';
   lang: string;
   playbackType: 'hls' | 'iframe' | 'mp4';
   isAv?: boolean;
-  status: 'active' | 'ready' | 'loading' | 'error';
+  status: 'active' | 'ready' | 'loading' | 'error' | 'cloudflare_protected';
   tag?: string;
   embedUrl?: string | null;
   streamUrl?: string | null;
@@ -2731,32 +2861,47 @@ export async function aniVaultGetCategorizedServers(params: {
   type: 'sub' | 'dub';
   malId?: number;
   anilistId?: number;
+  zanixId?: string;
 }) {
   const ep = Math.max(1, Number(params.ep) || 1);
   const activeType: 'sub' | 'dub' = params.type === 'dub' ? 'dub' : 'sub';
   const cleanCallerTitle = isPlaceholderTitleHint(params.title) ? '' : String(params.title || '').trim();
   const callerFormatHint = params.format ? String(params.format).trim() : '';
+  const cleanZanixId =
+    String(params.zanixId || '').trim().replace(/^zanix-/i, '') ||
+    (params.id && /^zanix-/i.test(String(params.id)) ? String(params.id).slice(6).trim() : '') ||
+    undefined;
 
   const hintAlId = params.anilistId && Number.isFinite(params.anilistId) ? Number(params.anilistId) : (params.id && /^\d+$/.test(String(params.id)) ? Number(params.id) : null);
   const hintMalId = params.malId && Number.isFinite(params.malId) ? Number(params.malId) : null;
 
-  // Overlap ID resolution with title aliases lookup when numeric ID hints exist
-  const [resolved, preAliases] = await Promise.all([
-    resolveAnimeIdentifiers({
-      id: params.id,
-      title: cleanCallerTitle,
-      aliases: params.aliases,
-      malId: params.malId,
-      anilistId: params.anilistId,
-      format: callerFormatHint || undefined,
-    }),
+  const hasDirectHints = Boolean((hintAlId || hintMalId) && cleanCallerTitle);
+
+  // Overlap ID resolution with title aliases lookup; never stall provider discovery on slow cold metadata when caller already sent verified ID + title
+  const idLookupPromise = resolveAnimeIdentifiers({
+    id: params.id,
+    title: cleanCallerTitle,
+    aliases: params.aliases,
+    malId: params.malId,
+    anilistId: params.anilistId,
+    format: callerFormatHint || undefined,
+  });
+  const preAliasesPromise =
     hintAlId || hintMalId
       ? fetchTitleAliasesAndFormat(hintAlId, hintMalId, cleanCallerTitle)
-      : Promise.resolve(null),
+      : Promise.resolve(null);
+
+  const [resolved, preAliases] = await Promise.all([
+    hasDirectHints
+      ? Promise.race([idLookupPromise, new Promise<null>((r) => setTimeout(() => r(null), 1800))])
+      : idLookupPromise,
+    hasDirectHints
+      ? Promise.race([preAliasesPromise, new Promise<null>((r) => setTimeout(() => r(null), 1800))])
+      : preAliasesPromise,
   ]);
 
-  const alId = resolved?.anilistId ?? params.anilistId ?? null;
-  const malId = resolved?.malId ?? params.malId ?? null;
+  const alId = resolved?.anilistId ?? params.anilistId ?? hintAlId ?? null;
+  const malId = resolved?.malId ?? params.malId ?? hintMalId ?? null;
   const animeTitle =
     (!isPlaceholderTitleHint(resolved?.title) ? resolved?.title : null) ||
     cleanCallerTitle ||
@@ -2764,7 +2909,7 @@ export async function aniVaultGetCategorizedServers(params: {
     '';
 
   const normCatFmt = normalizeAnimeFormat(preAliases?.format || resolved?.format || callerFormatHint) || '';
-  const catCacheKey = `cat_srv_v9:${alId || ''}:${malId || ''}:${!alId && !malId ? String(params.id || '').trim().toLowerCase() : ''}:${normCatFmt}:${ep}:${animeTitle.toLowerCase().trim()}`;
+  const catCacheKey = `cat_srv_v10:${alId || ''}:${malId || ''}:${cleanZanixId || ''}:${!alId && !malId ? String(params.id || '').trim().toLowerCase() : ''}:${normCatFmt}:${ep}:${animeTitle.toLowerCase().trim()}`;
   const cachedCat = getCache<any>(catCacheKey);
   if (cachedCat) {
     return applyActiveTypeToCategorizedPayload(cachedCat, activeType);
@@ -2780,6 +2925,8 @@ export async function aniVaultGetCategorizedServers(params: {
     const aliasResult =
       preAliases && (alId === hintAlId || malId === hintMalId) && preAliases.titles.length > 0
         ? preAliases
+        : hasDirectHints
+        ? { titles: [cleanCallerTitle, ...(Array.isArray(params.aliases) ? params.aliases : [])].filter(Boolean), isMovie: normalizeAnimeFormat(callerFormatHint) === 'MOVIE', format: callerFormatHint || undefined }
         : await fetchTitleAliasesAndFormat(alId, malId, animeTitle);
 
     const wawTitleCandidates = Array.from(
@@ -2799,14 +2946,14 @@ export async function aniVaultGetCategorizedServers(params: {
 
     const idParam = alId ? `anilistId=${alId}` : (malId ? `malId=${malId}` : '');
 
-    // Probe ONLY the 3 Approved APIs (API 1 AniVault, API 2 Anivexa, API 3 ReNime) in parallel:
+    // Probe all Approved APIs (AniVault, Anivexa, ReNime, Zanix) in parallel with tight timeouts for snappy DUB/SUB loading:
     const megaplayTask = (async () => {
       const [avSub, avDub] = await Promise.all([
         idParam
-          ? aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=sub&source=megaplay`, { ttlSec: 180, timeoutMs: 4500 })
+          ? aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=sub&source=megaplay`, { ttlSec: 180, timeoutMs: 3500 })
           : Promise.resolve({ ok: false, status: 0, data: null }),
         idParam
-          ? aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=dub&source=megaplay`, { ttlSec: 180, timeoutMs: 4500 })
+          ? aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=dub&source=megaplay`, { ttlSec: 180, timeoutMs: 3500 })
           : Promise.resolve({ ok: false, status: 0, data: null }),
       ]);
       return { avSub, avDub };
@@ -2815,8 +2962,8 @@ export async function aniVaultGetCategorizedServers(params: {
     const anikotoTask = (async () => {
       if (!idParam) return { subEntries: [] as any[], dubEntries: [] as any[] };
       const [avSub, avDub] = await Promise.all([
-        aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=sub&source=anikoto`, { ttlSec: 180, timeoutMs: 4500 }),
-        aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=dub&source=anikoto`, { ttlSec: 180, timeoutMs: 4500 }),
+        aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=sub&source=anikoto`, { ttlSec: 180, timeoutMs: 3500 }),
+        aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=dub&source=anikoto`, { ttlSec: 180, timeoutMs: 3500 }),
       ]);
       const subEntries =
         avSub.ok && avSub.data && verifyUpstreamPayload(avSub.data, { alId, malId, ep })
@@ -2832,10 +2979,10 @@ export async function aniVaultGetCategorizedServers(params: {
     const zokoTask = (async () => {
       const [avSub, avDub] = await Promise.all([
         idParam
-          ? aniVaultFetchJson<any>(`/api/watch?${idParam}&ep=${ep}&type=sub&source=zokoanime`, { ttlSec: 300, timeoutMs: 4500 })
+          ? aniVaultFetchJson<any>(`/api/watch?${idParam}&ep=${ep}&type=sub&source=zokoanime`, { ttlSec: 300, timeoutMs: 3500 })
           : Promise.resolve({ ok: false, status: 0, data: null }),
         idParam
-          ? aniVaultFetchJson<any>(`/api/watch?${idParam}&ep=${ep}&type=dub&source=zokoanime`, { ttlSec: 300, timeoutMs: 4500 })
+          ? aniVaultFetchJson<any>(`/api/watch?${idParam}&ep=${ep}&type=dub&source=zokoanime`, { ttlSec: 300, timeoutMs: 3500 })
           : Promise.resolve({ ok: false, status: 0, data: null }),
       ]);
 
@@ -2853,7 +3000,7 @@ export async function aniVaultGetCategorizedServers(params: {
       const avDesi = await aniVaultFetchJson<any>(`/api/servers?${idParam}&ep=${ep}&type=all&source=desidub`, {
         ttlSec: 120,
         cache404TtlSec: 120,
-        timeoutMs: 4500,
+        timeoutMs: 3500,
       });
 
       return avDesi.ok && avDesi.data && verifyUpstreamPayload(avDesi.data, { alId, malId, ep })
@@ -2871,6 +3018,7 @@ export async function aniVaultGetCategorizedServers(params: {
       externalDiscovered,
       anivexaDiscovered,
       renimeDiscovered,
+      zanixDiscovered,
     ] = await Promise.all([
       megaplayTask,
       anikotoTask,
@@ -2895,7 +3043,7 @@ export async function aniVaultGetCategorizedServers(params: {
           ep,
         }),
         new Promise<{ sub: any[]; englishDub: any[]; hindiDub: any[]; koreanDub: any[]; embed: any[]; byCategory: Record<string, any[]>; dubGroups: any[] }>((resolve) =>
-          setTimeout(() => resolve({ sub: [], englishDub: [], hindiDub: [], koreanDub: [], embed: [], byCategory: {}, dubGroups: [] }), 11000)
+          setTimeout(() => resolve({ sub: [], englishDub: [], hindiDub: [], koreanDub: [], embed: [], byCategory: {}, dubGroups: [] }), 4200)
         ),
       ]).catch(() => ({ sub: [], englishDub: [], hindiDub: [], koreanDub: [], embed: [], byCategory: {}, dubGroups: [] })),
       Promise.race([
@@ -2909,10 +3057,34 @@ export async function aniVaultGetCategorizedServers(params: {
           isMovie,
         }),
         new Promise<{ connected: boolean; items: any[]; hasMultiAudio: boolean }>((resolve) =>
-          setTimeout(() => resolve({ connected: false, items: [], hasMultiAudio: false }), 10500)
+          setTimeout(() => resolve({ connected: false, items: [], hasMultiAudio: false }), 4800)
         ),
       ]).catch(() => ({ connected: false, items: [], hasMultiAudio: false })),
+      Promise.race([
+        discoverZanixServersForEpisode({
+          zanixId: cleanZanixId,
+          anilistId: alId,
+          malId,
+          title: animeTitle,
+          titles: wawTitleCandidates,
+          format: expectedFmt,
+          ep,
+        }),
+        new Promise<{ connected: boolean; animeId: string | null; episodeId: string | null; sub: any[]; dub: any[] }>((resolve) =>
+          setTimeout(() => resolve({ connected: false, animeId: null, episodeId: null, sub: [], dub: [] }), 4800)
+        ),
+      ]).catch(() => ({ connected: false, animeId: null, episodeId: null, sub: [], dub: [] })),
     ]);
+
+    // Non-blocking background warm-up for Zanix DUB (and active SUB) so switching to Zanix DUB plays almost instantly
+    if (zanixDiscovered?.episodeId) {
+      if ((zanixDiscovered.dub || []).length > 0) {
+        void zanixResolveEpisodeAll(zanixDiscovered.episodeId, 'dub').catch(() => {});
+      }
+      if (activeType === 'sub' && (zanixDiscovered.sub || []).length > 0) {
+        void zanixResolveEpisodeAll(zanixDiscovered.episodeId, 'sub').catch(() => {});
+      }
+    }
 
     const categoriesMap: Record<string, CategorizedServerItem[]> = {
       sub: [],
@@ -3317,6 +3489,65 @@ export async function aniVaultGetCategorizedServers(params: {
       addToCategory(rItem.category || 'unknownAudio', rItem as CategorizedServerItem);
     }
 
+    // ------------------ 8. ZANIX ANIME API 4 (Per-Episode SUB/DUB + R-Cloud, Z-Cloud, VidPlay & T-Cloud — Merged into Unified Groups) ------------------
+    const appendZanixServers = (list: any[], targetCat: 'sub' | 'englishDub') => {
+      for (const zSrv of list || []) {
+        if (!zSrv || !zSrv.name) continue;
+        const encodedProvider = `zanix:${zSrv.resolver || zSrv.serverId || 'r-cloud'}:${zSrv.category || (targetCat === 'sub' ? 'sub' : 'dub')}:${zSrv.episodeId || ''}`;
+        if (zSrv.cloudflareProtected || !zSrv.playableDirect) {
+          // Strictly never expose Cloudflare-protected iframe servers as direct playable HLS/MP4 streams.
+          // Non-Cloudflare Zanix iframe servers (Z-Cloud, VidPlay) resolve on demand via aniVaultResolveServer -> zanixResolveSources.
+          const isCf = Boolean(zSrv.cloudflareProtected);
+          const isResolvableZanixEmbed =
+            !isCf && (zSrv.resolver === 'z-cloud' || zSrv.resolver === 'vidplay' || Boolean(zSrv.embedUrl));
+          if (zSrv.embedUrl || isResolvableZanixEmbed) {
+            addToCategory('embed', {
+              id: `${zSrv.id}-${isCf ? 'cf-embed' : 'embed'}`,
+              name: zSrv.name,
+              category: 'embed',
+              provider: encodedProvider,
+              railwaySource: 'zanix',
+              railwayServerName: zSrv.serverId || zSrv.resolver || zSrv.name,
+              type: targetCat === 'sub' ? 'sub' : 'dub',
+              lang: targetCat === 'sub' ? 'japanese' : 'english',
+              playbackType: 'iframe',
+              isAv: false,
+              status: isCf ? 'cloudflare_protected' : 'ready',
+              tag: isCf ? 'CF-Iframe' : 'Zanix Embed',
+              embedUrl: zSrv.embedUrl || null,
+            });
+          }
+          continue;
+        }
+        const effectiveCat = zSrv.isMultiAudio === true ? 'multiAudio' : targetCat;
+        const badgeTag =
+          zSrv.isMultiAudio === true
+            ? 'Zanix Multi-Audio'
+            : zSrv.resolver === 'r-cloud'
+            ? 'R-Cloud'
+            : zSrv.resolver === 't-cloud'
+            ? 'T-Cloud'
+            : 'Zanix HLS';
+        addToCategory(effectiveCat, {
+          id: zSrv.id,
+          name: zSrv.name,
+          category: effectiveCat,
+          provider: encodedProvider,
+          railwaySource: 'zanix',
+          railwayServerName: zSrv.serverId || zSrv.resolver || zSrv.name,
+          type: effectiveCat === 'sub' ? 'sub' : 'dub',
+          lang: effectiveCat === 'sub' ? 'japanese' : 'english',
+          playbackType: 'hls',
+          isAv: true,
+          status: 'ready',
+          tag: badgeTag,
+          embedUrl: zSrv.embedUrl || null,
+        });
+      }
+    };
+    appendZanixServers(zanixDiscovered?.sub || [], 'sub');
+    appendZanixServers(zanixDiscovered?.dub || [], 'englishDub');
+
     // Promote explicitly-tagged non-generic language streams from embed / englishDub / sub without coercing untagged entries to English
     for (const candidate of [
       ...(categoriesMap.embed || []),
@@ -3391,6 +3622,7 @@ export async function aniVaultGetCategorizedServers(params: {
       episode: ep,
       activeType,
       renimeConnected: Boolean(renimeDiscovered?.connected),
+      zanixConnected: Boolean(zanixDiscovered?.connected),
       hasSub: subList.length > 0,
       hasEnglishDub: englishDubList.length > 0,
       hasDub,
@@ -3572,14 +3804,27 @@ export async function aniVaultResolveServerStream(params: {
   const rawCallerTitle = String(params.title || '').trim();
   const safeCallerTitle = isPlaceholderTitleHint(rawCallerTitle) ? '' : rawCallerTitle;
   const callerFormatHint = params.format ? String(params.format).trim() : '';
-  const resolved = await resolveAnimeIdentifiers({
-    id: params.id,
-    title: safeCallerTitle || undefined,
-    aliases: params.aliases,
-    malId: params.malId,
-    anilistId: params.anilistId,
-    format: callerFormatHint || undefined,
-  });
+  const hintAlId =
+    params.anilistId && Number.isFinite(params.anilistId)
+      ? Number(params.anilistId)
+      : params.id && /^\d+$/.test(String(params.id))
+      ? Number(params.id)
+      : null;
+  const hintMalId = params.malId && Number.isFinite(params.malId) ? Number(params.malId) : null;
+
+  const [resolved, preAliases] = await Promise.all([
+    resolveAnimeIdentifiers({
+      id: params.id,
+      title: safeCallerTitle || undefined,
+      aliases: params.aliases,
+      malId: params.malId,
+      anilistId: params.anilistId,
+      format: callerFormatHint || undefined,
+    }),
+    hintAlId || hintMalId
+      ? fetchTitleAliasesAndFormat(hintAlId, hintMalId, safeCallerTitle)
+      : Promise.resolve(null),
+  ]);
 
   const alId = resolved?.anilistId ?? params.anilistId ?? null;
   const malId = resolved?.malId ?? params.malId ?? null;
@@ -3591,7 +3836,10 @@ export async function aniVaultResolveServerStream(params: {
     romajiTitle: aliasRomajiTitle,
     japaneseTitle: aliasJapaneseTitle,
     format: aliasFormat,
-  } = await fetchTitleAliasesAndFormat(alId, malId, animeTitle);
+  } =
+    preAliases && (alId === hintAlId || malId === hintMalId) && preAliases.titles.length > 0
+      ? preAliases
+      : await fetchTitleAliasesAndFormat(alId, malId, animeTitle);
 
   const isMovie = aliasIsMovie || normalizeAnimeFormat(resolved?.format || callerFormatHint) === 'MOVIE';
   const expectedFmt = isMovie ? 'MOVIE' : (aliasFormat || resolved?.format || callerFormatHint || undefined);
@@ -3718,6 +3966,68 @@ export async function aniVaultResolveServerStream(params: {
         error: embedValidation.error,
       };
     }
+  }
+
+  // -2. Zanix Anime API 4 (R-Cloud, T-Cloud, Per-Episode SUB/DUB with Cloudflare-Iframe & DUB->SUB guards)
+  if (provRaw.startsWith('zanix:') || rawServerId.startsWith('zanix-')) {
+    const parts = provRaw.split(':');
+    const resolverHint = parts[1] || rawServerId.replace(/^zanix-/, '').split('-')[0] || 'r-cloud';
+    const catHint: 'sub' | 'dub' =
+      (parts[2] || type).toLowerCase() === 'dub' ? 'dub' : 'sub';
+    let zanixEpisodeId = parts.slice(3).join(':').trim();
+
+    if (!zanixEpisodeId) {
+      const disc = await discoverZanixServersForEpisode({
+        anilistId: alId,
+        malId,
+        title: animeTitle,
+        titles: wawTitleCandidates,
+        format: expectedFmt,
+        ep,
+      }).catch(() => ({ connected: false, animeId: null, episodeId: null, sub: [], dub: [] }));
+      zanixEpisodeId = disc.episodeId || '';
+    }
+
+    if (!zanixEpisodeId) {
+      return {
+        unavailable: true,
+        error: `Zanix episode mapping unavailable for Episode ${ep}.`,
+      };
+    }
+
+    const zRes = await zanixResolveSources({
+      episodeId: zanixEpisodeId,
+      server: resolverHint,
+      resolver: resolverHint,
+      category: catHint,
+      serverName: params.serverName,
+    });
+
+    if (!zRes.ok || zRes.unavailable || !zRes.streamUrl) {
+      return {
+        unavailable: true,
+        cloudflareProtected: Boolean(zRes.cloudflareProtected),
+        dubUnavailable: Boolean(zRes.dubUnavailable),
+        error: zRes.error || `Zanix server (${params.serverName || resolverHint}) is unavailable for Episode ${ep}.`,
+      };
+    }
+
+    return {
+      ...streamIdentity,
+      serverId: params.serverId || undefined,
+      streamUrl: zRes.streamUrl,
+      m3u8: zRes.playbackMode === 'hls' ? zRes.rawStreamUrl || null : null,
+      embedUrl: zRes.embedUrl || null,
+      downloadUrl: passedDownloadUrl,
+      playbackMode: zRes.playbackMode || ('hls' as const),
+      serverName: zRes.serverName || params.serverName || 'Zanix HD',
+      provider: zRes.provider || provRaw,
+      subtitles: filterValidSubtitles(zRes.subtitles || []),
+      audioTracks: zRes.audioTracks || [],
+      detectedLanguage: zRes.detectedLanguage || (catHint === 'dub' ? 'english' : 'japanese'),
+      intro: zRes.intro || undefined,
+      outro: zRes.outro || undefined,
+    };
   }
 
   // -1. ReNime API 3 (AnimeSalt, WatchAnimeWorld, Tooniboy — HLS Multi-Audio + Direct Embeds)

@@ -79,18 +79,27 @@ import {
   type SuperAdminRequest,
 } from './server/middleware/requireSuperAdmin.ts';
 import { vpsProxyRouter } from './server/routes/vpsProxy.ts';
+import zanixRouter from './server/routes/zanixRoutes.ts';
+import moviesRouter from './server/routes/moviesRoutes.ts';
 import { validateExternalHttpUrl } from './server/core/urlSecurity.ts';
 import {
   getAdaptersDiagnosticsSummary,
   toggleAdapterState,
   refreshAllAdapterHealth,
   fetchAniVaultApiJson,
+  getEffectiveZanixBaseUrl,
+  getEffectiveMovieApiBaseUrl,
+  updatePersistedProvidersConfig,
+  zanixSearch,
+  movieApiSearch,
   type ApiProviderKey,
 } from './server/providers/adapters/index.ts';
+import { cartoonService } from './server/cartoon/service.ts';
 
 async function startServer() {
   initFirebaseAdmin();
   const app = express();
+  app.set('trust proxy', 1);
   
   // Parse command-line args for --port, or bind directly to Cloud Run / runtime PORT.
   // Note: Inside AI Studio dev proxy containers, Nginx listens on 8080 (NGINX_PORT=8080) while Express runs on 3000.
@@ -147,8 +156,8 @@ async function startServer() {
     });
   });
 
-  // Protected VPS & Docker Manager API Proxy (strictly verified Super Admin UID only)
-  app.use('/api/vps', requireSuperAdmin, vpsProxyRouter);
+  // Protected AnOvA Core VPS Gateway Proxy (enforces Firebase Super Admin + server-side HttpOnly session + CSRF)
+  app.use('/api/vps', vpsProxyRouter);
 
   // Health check endpoint
   app.get('/api/health', (req, res) => {
@@ -174,22 +183,158 @@ async function startServer() {
     message: { success: false, error: 'Too many verification requests. Please wait a moment.' },
   });
 
-  let cachedServerAiEnabled: { value: boolean; expiresAt: number } | null = null;
+  const AI_SETTINGS_FILE = path.resolve(process.cwd(), '.anova-ai-settings.json');
+  interface PersistedAiSettings {
+    aiEnabled: boolean;
+    updatedAt: number;
+  }
+
+  function readPersistedAiSettings(): PersistedAiSettings {
+    try {
+      if (fs.existsSync(AI_SETTINGS_FILE)) {
+        const raw = fs.readFileSync(AI_SETTINGS_FILE, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.aiEnabled === 'boolean') {
+          return {
+            aiEnabled: parsed.aiEnabled,
+            updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Anime AI] Failed to read persisted AI settings:', err?.message || err);
+    }
+    // Default OFF until explicitly enabled by an administrator
+    return { aiEnabled: false, updatedAt: 0 };
+  }
+
+  function writePersistedAiSettings(aiEnabled: boolean): PersistedAiSettings {
+    const payload: PersistedAiSettings = {
+      aiEnabled: Boolean(aiEnabled),
+      updatedAt: Date.now(),
+    };
+    try {
+      const tmpPath = `${AI_SETTINGS_FILE}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
+      fs.renameSync(tmpPath, AI_SETTINGS_FILE);
+    } catch (err: any) {
+      console.warn('[Anime AI] Atomic save failed, falling back to direct write:', err?.message || err);
+      fs.writeFileSync(AI_SETTINGS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+    }
+    return payload;
+  }
+
+  let persistedAiSettings: PersistedAiSettings = readPersistedAiSettings();
+  let cachedServerAiEnabled: { value: boolean; updatedAt: number; expiresAt: number } | null = null;
+
   async function isServerAiAssistantEnabled(): Promise<boolean> {
-    if (!isServerFirebaseConfigured) return true;
+    if (!isServerFirebaseConfigured) {
+      return persistedAiSettings.aiEnabled === true;
+    }
     const now = Date.now();
     if (cachedServerAiEnabled && now < cachedServerAiEnabled.expiresAt) {
       return cachedServerAiEnabled.value;
     }
     try {
       const snap = await get(ref(db, 'globalContentSettings/aiEnabled'));
-      const val = snap.exists() ? snap.val() !== false : true;
-      cachedServerAiEnabled = { value: val, expiresAt: now + 5000 };
+      const val =
+        snap.exists() && typeof snap.val() === 'boolean'
+          ? snap.val()
+          : persistedAiSettings.aiEnabled === true;
+      cachedServerAiEnabled = { value: val, updatedAt: persistedAiSettings.updatedAt, expiresAt: now + 5000 };
       return val;
     } catch {
-      return cachedServerAiEnabled ? cachedServerAiEnabled.value : true;
+      return cachedServerAiEnabled ? cachedServerAiEnabled.value : persistedAiSettings.aiEnabled === true;
     }
   }
+
+  function isSameOriginAdminRequest(req: express.Request): boolean {
+    if (String(req.headers['x-requested-with'] || '') !== 'AnovaAdmin') {
+      return false;
+    }
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const originHeader = String(req.headers.origin || req.headers.referer || '').trim();
+    if (!originHeader) {
+      // Allow direct loopback requests (e.g. local health/admin scripts) only when bound to localhost
+      return rawHost.startsWith('127.0.0.1') || rawHost.startsWith('localhost');
+    }
+    try {
+      const parsed = new URL(originHeader);
+      return Boolean(rawHost) && parsed.host.toLowerCase() === rawHost;
+    } catch {
+      return false;
+    }
+  }
+
+  app.get('/api/anime-ai/status', async (_req, res) => {
+    try {
+      const aiEnabled = await isServerAiAssistantEnabled();
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return res.json({
+        success: true,
+        aiEnabled: Boolean(aiEnabled),
+        updatedAt: persistedAiSettings.updatedAt,
+      });
+    } catch (err: any) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return res.json({
+        success: true,
+        aiEnabled: persistedAiSettings.aiEnabled === true,
+        updatedAt: persistedAiSettings.updatedAt,
+      });
+    }
+  });
+
+  app.post('/api/anime-ai/status', verifyLimiter, async (req, res, next) => {
+    if (isFirebaseAdminConfigured()) {
+      return requireSuperAdmin(req, res, next);
+    }
+    if (!isSameOriginAdminRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: admin toggle requires a verified same-origin admin request.',
+      });
+    }
+    return next();
+  }, async (req, res) => {
+    try {
+      if (typeof req.body?.aiEnabled !== 'boolean') {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid payload: aiEnabled must be a boolean.',
+        });
+      }
+      const nextEnabled = req.body.aiEnabled;
+      persistedAiSettings = writePersistedAiSettings(nextEnabled);
+      cachedServerAiEnabled = {
+        value: nextEnabled,
+        updatedAt: persistedAiSettings.updatedAt,
+        expiresAt: Date.now() + 5000,
+      };
+      if (isServerFirebaseConfigured) {
+        try {
+          await set(ref(db, 'globalContentSettings/aiEnabled'), nextEnabled);
+        } catch (fbErr: any) {
+          console.warn('[Anime AI] RTDB mirror update failed (local persisted state still authoritative):', fbErr?.message || fbErr);
+        }
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return res.json({
+        success: true,
+        aiEnabled: persistedAiSettings.aiEnabled,
+        updatedAt: persistedAiSettings.updatedAt,
+      });
+    } catch (err: any) {
+      console.error('[Anime AI] Error updating AI status:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to persist AI Assistant status.',
+      });
+    }
+  });
 
   async function resolveOptionalVerifiedAuth(req: express.Request): Promise<{
     isSuperAdmin: boolean;
@@ -223,7 +368,7 @@ async function startServer() {
       }
       const verifiedAuth = await resolveOptionalVerifiedAuth(req);
       const aiEnabled = await isServerAiAssistantEnabled();
-      if (!aiEnabled && !verifiedAuth.isSuperAdmin) {
+      if (!aiEnabled) {
         return res.status(403).json({
           success: false,
           disabled: true,
@@ -701,7 +846,9 @@ async function startServer() {
         : undefined;
       const episode = Math.max(1, parseInt(String(req.query.ep || req.query.episode || '1'), 10) || 1);
       const type = (req.query.type === 'sub' ? 'sub' : 'dub') as 'sub' | 'dub';
-      const result = await aniVaultGetCategorizedServers({ id, title, aliases, format, ep: episode, type, malId, anilistId });
+      const rawZanixId = String(req.query.zanixId || '').trim().replace(/^zanix-/i, '');
+      const zanixId = rawZanixId || (id && /^zanix-/i.test(id) ? id.slice(6) : undefined);
+      const result = await aniVaultGetCategorizedServers({ id, title, aliases, format, ep: episode, type, malId, anilistId, zanixId });
       return res.json({ success: true, ...result });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to get categorized servers' });
@@ -1110,7 +1257,7 @@ async function startServer() {
     }
   });
 
-  // 3-API Adapter Telemetry, Canonical Mapping Review Queue & Health Diagnostics
+  // 5-API Adapter Telemetry, Canonical Mapping Review Queue & Health Diagnostics
   app.get('/api/providers/diagnostics', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
@@ -1122,10 +1269,53 @@ async function startServer() {
     }
   });
 
+  app.get('/api/providers/config', requireSuperAdmin, (_req, res) => {
+    const zanix = getEffectiveZanixBaseUrl();
+    const movie = getEffectiveMovieApiBaseUrl();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      data: {
+        zanixApiUrl: zanix.url,
+        zanixSource: zanix.source,
+        movieApiUrl: movie.url,
+        movieSource: movie.source,
+      },
+    });
+  });
+
+  app.post('/api/providers/config', requireSuperAdmin, async (req, res) => {
+    try {
+      const { zanixApiUrl, movieApiUrl } = req.body || {};
+      const updated = updatePersistedProvidersConfig({
+        zanixApiUrl: typeof zanixApiUrl === 'string' ? zanixApiUrl : undefined,
+        movieApiUrl: typeof movieApiUrl === 'string' ? movieApiUrl : undefined,
+      });
+      if (!updated.ok) {
+        return res.status(400).json({ success: false, error: updated.error || 'Invalid provider configuration' });
+      }
+      const summary = await getAdaptersDiagnosticsSummary(true);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        success: true,
+        config: updated.config,
+        diagnostics: summary,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to update provider configuration' });
+    }
+  });
+
   app.post('/api/providers/toggle', requireSuperAdmin, (req, res) => {
     try {
       const rawId = String(req.body?.id || '').trim().toLowerCase();
-      if (rawId !== 'anivault' && rawId !== 'anivexa' && rawId !== 'renime') {
+      if (
+        rawId !== 'anivault' &&
+        rawId !== 'anivexa' &&
+        rawId !== 'renime' &&
+        rawId !== 'zanix' &&
+        rawId !== 'movie_api'
+      ) {
         return res.status(400).json({ success: false, error: 'Invalid provider adapter id' });
       }
       const enabled = Boolean(req.body?.enabled);
@@ -1136,13 +1326,69 @@ async function startServer() {
     }
   });
 
+  // Dedicated API 4 (Zanix Anime API) & API 5 (AnOvA Movie & TV API) backend proxy routes
+  app.use('/api/zanix', zanixRouter);
+  app.use('/api/movies', moviesRouter);
+
+  // Unified category-isolated search across Anime (AniVault + ReNime + Zanix), Cartoon (isolated), and Movies/TV
+  app.get('/api/unified/search', async (req, res) => {
+    const q = String(req.query.q || req.query.query || '').trim();
+    const category = String(req.query.category || 'all').toLowerCase();
+    if (!q) {
+      return res.status(400).json({ success: false, error: 'Query parameter ?q= is required.' });
+    }
+    try {
+      const wantAnime = category === 'all' || category === 'anime';
+      const wantCartoon = category === 'all' || category === 'cartoon';
+      const wantMovies = category === 'all' || category === 'movies' || category === 'tv';
+
+      const [animeAv, animeZanix, cartoonRes, moviesRes] = await Promise.all([
+        wantAnime ? aniVaultSearch(q, 15, 1).catch(() => []) : Promise.resolve([]),
+        wantAnime ? zanixSearch(q, 1).catch(() => ({ ok: false, configured: false, results: [] })) : Promise.resolve({ ok: false, configured: false, results: [] }),
+        wantCartoon
+          ? cartoonService.searchAll(q, 'all', 1).catch(() => ({ series: [] as any[], movies: [] as any[] }))
+          : Promise.resolve({ series: [] as any[], movies: [] as any[] }),
+        wantMovies
+          ? movieApiSearch(q, { type: category === 'tv' ? 'series' : category === 'movies' ? 'movie' : 'all', page: 1 }).catch(() => ({ ok: false, configured: false, results: [] }))
+          : Promise.resolve({ ok: false, configured: false, results: [] }),
+      ]);
+
+      return res.json({
+        success: true,
+        query: q,
+        categories: {
+          anime: {
+            anivault: Array.isArray(animeAv) ? animeAv : [],
+            zanix: Array.isArray((animeZanix as any)?.results) ? (animeZanix as any).results : [],
+            zanixConfigured: Boolean((animeZanix as any)?.configured),
+          },
+          cartoon: {
+            series: Array.isArray((cartoonRes as any)?.series) ? (cartoonRes as any).series : [],
+            movies: Array.isArray((cartoonRes as any)?.movies) ? (cartoonRes as any).movies : [],
+          },
+          moviesAndTv: {
+            configured: Boolean((moviesRes as any)?.configured),
+            movies: Array.isArray((moviesRes as any)?.results)
+              ? (moviesRes as any).results.filter((i: any) => i.mediaType === 'movie')
+              : [],
+            tvSeries: Array.isArray((moviesRes as any)?.results)
+              ? (moviesRes as any).results.filter((i: any) => i.mediaType === 'series')
+              : [],
+          },
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Unified search failed' });
+    }
+  });
+
   // Legacy local AniVault router preserved as secondary fallback (including /proxy/*)
   app.use('/api/anivault/providers', anivaultProviderRouter);
   app.use('/api/anivault', anivaultRouter);
   app.use('/api/providers', anivaultProviderRouter);
 
   // ==========================================
-  // CATALOGUE & STREAM ROUTES (Approved 3-API Network: AniVault, Anivexa, ReNime)
+  // CATALOGUE & STREAM ROUTES (Approved AnOvA API Network: AniVault, Anivexa, ReNime, Zanix)
   // ==========================================
 
   app.get('/api/emnex/health', async (_req, res) => {
@@ -1152,8 +1398,8 @@ async function startServer() {
         refreshAllAdapterHealth().catch(() => null),
       ]);
       return res.json({
-        success: Boolean(av?.ok || adapters?.anivault?.ok || adapters?.anivexa?.ok || adapters?.renime?.ok),
-        provider: 'AnOvA 3-API Network',
+        success: Boolean(av?.ok || adapters?.anivault?.ok || adapters?.anivexa?.ok || adapters?.renime?.ok || adapters?.zanix?.ok),
+        provider: 'AnOvA 5-API Network',
         anivault: av?.data || null,
         adapters,
       });
@@ -5263,19 +5509,82 @@ Return ONLY JSON: { "animeName": "...", "category": "..." }`;
     }
   });
 
-  // Vite dev middleware vs. prebuilt static dist/ (Cloud Run may omit NODE_ENV=production)
+  // Vite dev middleware vs. prebuilt static dist/ (Cloud Run / AI Studio proxy rate-limits
+  // unbundled Vite dev bursts of 150+ ESM files per load, so prefer bundled dist/ when built).
   const distPath = path.join(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
   const hasBuiltDist = fs.existsSync(distIndexPath);
   const isDevMode = process.env.NODE_ENV === 'development';
-  let serveStaticProd = process.env.NODE_ENV === 'production' || (!isDevMode && hasBuiltDist);
+  const isCloudRunPreview = Boolean(process.env.K_SERVICE);
+  let serveStaticProd =
+    process.env.NODE_ENV === 'production' ||
+    (hasBuiltDist && (!isDevMode || isCloudRunPreview));
 
   if (!serveStaticProd) {
     try {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
-        server: { middlewareMode: true, allowedHosts: true },
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ws: false,
+          hmr: false,
+          watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
+        },
         appType: 'spa',
+      });
+      // In Vite middlewareMode with ws/hmr disabled, Vite still serves /@vite/client
+      // which attempts a WebSocket connection to port 24678 and throws
+      // "WebSocket closed without opened." behind reverse proxies.
+      // Serve a clean ESM shim preserving all 5 Vite client exports without opening a WebSocket.
+      const NOOP_VITE_CLIENT_ESM = [
+        'const sheetsMap = new Map();',
+        'export function updateStyle(id, content) {',
+        '  let style = sheetsMap.get(id);',
+        '  if (!style) {',
+        '    style = document.createElement("style");',
+        '    style.setAttribute("type", "text/css");',
+        '    style.setAttribute("data-vite-dev-id", id);',
+        '    style.textContent = content;',
+        '    document.head.appendChild(style);',
+        '    sheetsMap.set(id, style);',
+        '  } else {',
+        '    style.textContent = content;',
+        '  }',
+        '}',
+        'export function removeStyle(id) {',
+        '  const style = sheetsMap.get(id);',
+        '  if (style) {',
+        '    document.head.removeChild(style);',
+        '    sheetsMap.delete(id);',
+        '  }',
+        '}',
+        'export function createHotContext() {',
+        '  const ctx = {',
+        '    data: {},',
+        '    accept() {},',
+        '    acceptExports() {},',
+        '    dispose() {},',
+        '    prune() {},',
+        '    decline() {},',
+        '    invalidate() {},',
+        '    on() {},',
+        '    off() {},',
+        '    send() {},',
+        '  };',
+        '  return ctx;',
+        '}',
+        'export function injectQuery(url, queryToInject) {',
+        '  if (!url || (!url.startsWith(".") && !url.startsWith("/"))) return url;',
+        '  const [pathname, search] = url.split("?");',
+        '  return `${pathname}?${queryToInject}${search ? `&${search}` : ""}`;',
+        '}',
+        'export class ErrorOverlay extends HTMLElement {}',
+      ].join('\n');
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(NOOP_VITE_CLIENT_ESM);
       });
       app.use(vite.middlewares);
     } catch (viteErr: any) {
@@ -5309,11 +5618,16 @@ Return ONLY JSON: { "animeName": "...", "category": "..." }`;
       console.warn('[Early Hints Engine] Could not parse index.html:', err.message);
     }
 
-    // Serve static files with 1 year cache headers and Cloudflare integration
+    // Serve static files with 1 year cache headers for hashed assets; keep index.html routed below
     app.use(express.static(distPath, {
+      index: false,
       maxAge: '1y',
       immutable: true,
-      setHeaders: (res, _filePath) => {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          return;
+        }
         res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
         res.setHeader('Cloudflare-CDN-Cache-Control', 'max-age=31536000');
         res.setHeader('CDN-Cache-Control', 'max-age=31536000');
@@ -5322,7 +5636,20 @@ Return ONLY JSON: { "animeName": "...", "category": "..." }`;
       }
     }));
 
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'API route not found' });
+      }
+
+      // Never return index.html for missing hashed JS/CSS/static assets (prevents Safari "Importing a module script failed.")
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|wasm)$/i.test(req.path)
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        return res.status(404).type('text/plain').send('Asset not found');
+      }
+
       if (!fs.existsSync(distIndexPath)) {
         return res.status(503).send('Application bundle is not built yet.');
       }
@@ -5332,10 +5659,14 @@ Return ONLY JSON: { "animeName": "...", "category": "..." }`;
         res.setHeader('Link', earlyHintsLinks.join(', '));
       }
 
-      // Let Cloudflare cache the index.html with stale-while-revalidate
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
-      res.setHeader('Cloudflare-CDN-Cache-Control', 'max-age=3600');
-      res.setHeader('Alt-Svc', 'h3=":443"; ma=86400');
+      if (isCloudRunPreview) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      } else {
+        // Let Cloudflare cache the index.html with stale-while-revalidate
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
+        res.setHeader('Cloudflare-CDN-Cache-Control', 'max-age=3600');
+        res.setHeader('Alt-Svc', 'h3=":443"; ma=86400');
+      }
 
       return res.sendFile(distIndexPath);
     });

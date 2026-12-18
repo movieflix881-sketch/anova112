@@ -3,6 +3,8 @@ import { getCacheStats } from '../../cache.ts';
 import { checkAniVaultAdapterHealth } from './anivaultAdapter.ts';
 import { checkAnivexaAdapterHealth } from './anivexaAdapter.ts';
 import { checkRenimeAdapterHealth } from './renimeAdapter.ts';
+import { checkZanixAdapterHealth, resolveZanixUrl } from './zanixAdapter.ts';
+import { checkMovieApiAdapterHealth, resolveMovieApiUrl } from './movieApiAdapter.ts';
 import {
   getAllAdapterTelemetrySnapshots,
   isAdapterEnabled,
@@ -15,12 +17,21 @@ export * from './telemetry.ts';
 export * from './anivaultAdapter.ts';
 export * from './anivexaAdapter.ts';
 export * from './renimeAdapter.ts';
+export * from './zanixAdapter.ts';
+export * from './movieApiAdapter.ts';
+export * from '../providerConfigStore.ts';
 
 export async function refreshAllAdapterHealth() {
-  const [anivault, anivexa, renime] = await Promise.all([
+  // Ensure dynamic config URLs are synced into telemetry before probing
+  resolveZanixUrl();
+  resolveMovieApiUrl();
+
+  const [anivault, anivexa, renime, zanix, movie_api] = await Promise.all([
     checkAniVaultAdapterHealth().catch((e) => ({
       id: 'anivault' as const,
       ok: false,
+      configured: true,
+      healthState: 'offline' as const,
       status: 0,
       latencyMs: 0,
       baseUrl: 'https://api.anova.cc.cd',
@@ -30,6 +41,8 @@ export async function refreshAllAdapterHealth() {
     checkAnivexaAdapterHealth().catch((e) => ({
       id: 'anivexa' as const,
       ok: false,
+      configured: true,
+      healthState: 'offline' as const,
       status: 0,
       latencyMs: 0,
       baseUrl: 'https://api2.anova.cc.cd',
@@ -39,20 +52,47 @@ export async function refreshAllAdapterHealth() {
     checkRenimeAdapterHealth().catch((e) => ({
       id: 'renime' as const,
       ok: false,
+      configured: true,
+      healthState: 'offline' as const,
       status: 0,
       latencyMs: 0,
       baseUrl: 'https://api3.anova.cc.cd',
       providers: [],
       error: e?.message || 'Health check failed',
     })),
+    checkZanixAdapterHealth().catch((e) => ({
+      id: 'zanix' as const,
+      ok: false,
+      configured: resolveZanixUrl().configured,
+      healthState: 'offline' as const,
+      status: 0,
+      latencyMs: 0,
+      baseUrl: resolveZanixUrl().url,
+      providers: ['r-cloud', 't-cloud'],
+      error: e?.message || 'Zanix health check failed',
+    })),
+    checkMovieApiAdapterHealth().catch((e) => ({
+      id: 'movie_api' as const,
+      ok: false,
+      configured: resolveMovieApiUrl().configured,
+      healthState: 'offline' as const,
+      status: 0,
+      latencyMs: 0,
+      baseUrl: resolveMovieApiUrl().url,
+      providers: ['novaverse-movie-api'],
+      error: e?.message || 'Movie API health check failed',
+    })),
   ]);
-  return { anivault, anivexa, renime };
+  return { anivault, anivexa, renime, zanix, movie_api };
 }
 
 export async function getAdaptersDiagnosticsSummary(forceRefreshHealth: boolean = false) {
+  resolveZanixUrl();
+  resolveMovieApiUrl();
+
   let liveHealth: Awaited<ReturnType<typeof refreshAllAdapterHealth>> | null = null;
   const snapshots = getAllAdapterTelemetrySnapshots();
-  const neverChecked = snapshots.some((s) => s.lastCheckedAt === null);
+  const neverChecked = snapshots.some((s) => s.configured && s.lastCheckedAt === null);
 
   if (forceRefreshHealth || neverChecked) {
     liveHealth = await refreshAllAdapterHealth();
@@ -68,6 +108,8 @@ export async function getAdaptersDiagnosticsSummary(forceRefreshHealth: boolean 
       anivaultEnabled: isAdapterEnabled('anivault'),
       anivexaEnabled: isAdapterEnabled('anivexa'),
       renimeEnabled: isAdapterEnabled('renime'),
+      zanixEnabled: isAdapterEnabled('zanix'),
+      movieApiEnabled: isAdapterEnabled('movie_api'),
     },
   };
 }

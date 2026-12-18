@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/integration-audit.test.ts tests/downloadUtils.test.ts tests/cartoon.test.ts"
+    "test": "tsx --test tests/integration-audit.test.ts tests/downloadUtils.test.ts tests/cartoon.test.ts tests/zanix-and-movies.test.ts tests/security.test.ts tests/vps-gateway-security.test.ts"
   },
   "dependencies": {
     "@firebase/app": "^0.16.8",

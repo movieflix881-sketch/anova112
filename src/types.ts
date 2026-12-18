@@ -50,6 +50,9 @@ export interface Anime {
   watchOrder?: Anime[];
   related?: Anime[];
   sources?: Array<{ source: string; slug: string }>;
+  provider?: string;
+  zanixId?: string;
+  zanixSlug?: string;
 }
 
 export type ProviderStatusType = 'Working' | 'Broken' | 'Sandbox' | 'Blocked' | 'Timeout' | 'Unknown';
@@ -77,6 +80,9 @@ export interface Episode {
   availableLanguages?: AudioLanguageTrack[];
   availableSources?: PlaybackProvider[];
   lastCheckedTime?: number;
+  zanixEpisodeId?: string;
+  hasSub?: boolean;
+  hasDub?: boolean;
 }
 
 export interface WatchProgress {

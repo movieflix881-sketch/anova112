@@ -11,6 +11,7 @@ import {
   buildAnimeIdentityQueryParams,
 } from '../lib/animeNavigation';
 import { cleanAnimeTitleForDisplay } from '../lib/animeImportSystem';
+import { formatDisplayLabel, normalizeAnimeFormat } from '../lib/animeMatch';
 import { Play, Heart, Layers, Star, ArrowLeft, Calendar, Film, Shield, BookOpen, MessageSquare, Volume2 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { CommentSystem } from '../components/CommentSystem';
@@ -18,6 +19,12 @@ import { RealLoaderOverlay } from '../components/RealLoaderOverlay';
 import { AnimeLowerSections } from '../components/AnimeLowerSections';
 import { startTopLoading, finishTopLoading, preloadAnimeMedia } from '../lib/topLoadingManager';
 import { isInvalidImage, fetchAnimeMetadata, markImageUrlFailed } from '../services/animeMetadataService';
+import {
+  getZanixAnimeDetail,
+  getZanixAnimeEpisodes,
+  mapZanixDetailToAnime,
+  mapZanixEpisodesToEpisodes,
+} from '../lib/zanixApi';
 
 export function Detail() {
   const { id } = useParams();
@@ -28,6 +35,18 @@ export function Detail() {
   const identityHints = useMemo(
     () => readAnimeIdentityHints(location.state, searchParams, id),
     [location.state, searchParams, id]
+  );
+
+  const zanixIdHint = useMemo(() => {
+    const fromHint = identityHints?.zanixId || searchParams.get('zanixId') || '';
+    if (fromHint) return fromHint.replace(/^zanix-/i, '');
+    if (id && id.startsWith('zanix-')) return id.slice(6);
+    return '';
+  }, [identityHints?.zanixId, searchParams, id]);
+
+  const isZanixRoute = Boolean(id && id.startsWith('zanix-'));
+  const isZanixPreferred = Boolean(
+    isZanixRoute || identityHints?.provider === 'zanix' || searchParams.get('provider') === 'zanix'
   );
 
   const currentAnimeIdRef = useRef(id);
@@ -160,7 +179,9 @@ export function Detail() {
   // Instant trigger pre-fetching stream sources and anime metadata as soon as Detail mounts
   useEffect(() => {
     if (!id) return;
-    prefetchAnime(id);
+    if (!isZanixRoute) {
+      prefetchAnime(id);
+    }
     setAudioTracks([]);
     const ctrl = new AbortController();
     const hints = lockedIdentityRef.current;
@@ -234,11 +255,13 @@ export function Detail() {
         if (availLangs.includes('dub') && !tracks.some((t) => t.audio === 'dub')) {
           tracks.push({ label: 'DUB', audio: 'dub' });
         }
-        setAudioTracks(tracks);
+        if (tracks.length > 0) {
+          setAudioTracks(tracks);
+        }
       })
       .catch(() => {});
     return () => ctrl.abort();
-  }, [id, anime?.title]);
+  }, [id, anime?.title, isZanixRoute]);
 
   // Real media preloading for poster and banner
   useEffect(() => {
@@ -359,76 +382,213 @@ export function Detail() {
       });
     }, 4500);
 
-    // Background fetch from Anime SDK & Firebase via api.animeInfo with identity hints & AbortController
+    // Background fetch: Zanix details/episodes when opening a Zanix item, plus existing AniVault/SDK pipeline
     const activeHints = lockedIdentityRef.current;
-    api.animeInfo(id, activeHints || undefined).then(async (res) => {
-      if (controller.signal.aborted) return;
-      if (currentAnimeIdRef.current !== id) {
-        console.log(`[API Race Avoided] Detail animeInfo callback for id=${id} ignored because current id is ${currentAnimeIdRef.current}`);
-        return;
-      }
-      if (res) {
-        const lockedRes = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, res);
-        const formattedAnime = { ...lockedRes, title: formatAnimeTitle(lockedRes.title, id) };
-        setAnime(formattedAnime);
 
-        // Preload poster and banner from MAL/AniList/API before finishing loading
-        const targetPoster = formattedAnime.poster;
-        const targetBanner = formattedAnime.banner || formattedAnime.poster;
-        if (targetPoster || targetBanner) {
-          await preloadAnimeMedia(targetPoster, targetBanner);
-          if (currentAnimeIdRef.current === id) {
-            if (targetPoster) setDisplayedPoster(targetPoster);
-            if (targetBanner) setDisplayedBanner(targetBanner);
+    if (zanixIdHint) {
+      let enrichedFromAnilist = false;
+      const triggerAnilistEnrich = (alId: number | null) => {
+        if (!isZanixRoute || !alId || enrichedFromAnilist || controller.signal.aborted || currentAnimeIdRef.current !== id) return;
+        enrichedFromAnilist = true;
+        api.animeInfo(String(alId), activeHints || undefined).then((alRes) => {
+          if (controller.signal.aborted || currentAnimeIdRef.current !== id || !alRes) return;
+          setAnime((prev: any) =>
+            prev
+              ? {
+                  ...alRes,
+                  ...prev,
+                  banner: alRes.banner || prev.banner || prev.poster,
+                  poster: prev.poster || alRes.poster,
+                  description: prev.description || alRes.description,
+                  rating: alRes.rating || prev.rating,
+                  studio: alRes.studio || prev.studio,
+                  studios: alRes.studios || prev.studios,
+                  season: alRes.season || prev.season,
+                  year: alRes.year || prev.year,
+                  provider: 'zanix',
+                  zanixId: zanixIdHint,
+                }
+              : prev
+          );
+          if (alRes.banner) setDisplayedBanner(alRes.banner);
+        }).catch(() => {});
+
+        fetch(`/api/emnex/anime/${encodeURIComponent(String(alId))}/seasons`, { signal: controller.signal })
+          .then((r) => (r.ok ? r.json().catch(() => null) : null))
+          .then((json) => {
+            if (!controller.signal.aborted && currentAnimeIdRef.current === id && Array.isArray(json?.data)) {
+              setSeasons(json.data);
+            }
+          })
+          .catch(() => {});
+      };
+
+      getZanixAnimeDetail(zanixIdHint, controller.signal)
+        .then(async (detailRes) => {
+          if (controller.signal.aborted || currentAnimeIdRef.current !== id) return;
+          if (detailRes?.success && detailRes.data) {
+            const zMapped = mapZanixDetailToAnime(detailRes.data, zanixIdHint);
+            const resolvedAnilistId = Number(zMapped.anilistId || 0) || null;
+            setAnime((prev: any) => {
+              const base = prev ? mergeWithLockedAnimeIdentity(activeHints, prev) : null;
+              const combined = base
+                ? {
+                    ...zMapped,
+                    ...base,
+                    id: isZanixRoute ? (resolvedAnilistId ? String(resolvedAnilistId) : `zanix-${zanixIdHint}`) : base.id,
+                    title: base.title || formatAnimeTitle(zMapped.title, id),
+                    description: base.description || zMapped.description,
+                    poster: base.poster || zMapped.poster,
+                    banner: base.banner || zMapped.banner || zMapped.poster,
+                    genres: Array.isArray(base.genres) && base.genres.length > 0 ? base.genres : zMapped.genres,
+                    anilistId: base.anilistId || zMapped.anilistId,
+                    malId: base.malId || zMapped.malId,
+                    subAvailable: zMapped.subAvailable || base.subAvailable,
+                    dubAvailable: zMapped.dubAvailable || base.dubAvailable,
+                    subCount: zMapped.subCount || base.subCount,
+                    dubCount: zMapped.dubCount || base.dubCount,
+                    episodes: zMapped.episodes || base.episodes,
+                    provider: isZanixPreferred ? 'zanix' : base.provider,
+                    zanixId: zanixIdHint,
+                    zanixSlug: zMapped.zanixSlug || base.zanixSlug,
+                  }
+                : {
+                    ...zMapped,
+                    title: formatAnimeTitle(zMapped.title, id),
+                    provider: isZanixPreferred ? 'zanix' : zMapped.provider,
+                    zanixId: zanixIdHint,
+                  };
+              return combined;
+            });
+
+            // Expose accurate separate SUB / DUB badges (never claiming Multi-Audio for separate Zanix streams)
+            setAudioTracks((prevTracks) => {
+              if (prevTracks.length > 0) return prevTracks;
+              const zTracks: Array<{ label: string; audio: 'sub' | 'dub'; lang?: string }> = [];
+              if (zMapped.subAvailable) zTracks.push({ label: 'Japanese (SUB)', audio: 'sub' });
+              if (zMapped.dubAvailable) zTracks.push({ label: 'English (DUB)', audio: 'dub', lang: 'english' });
+              return zTracks;
+            });
+
+            triggerAnilistEnrich(resolvedAnilistId);
+
+            if (zMapped.poster) {
+              await preloadAnimeMedia(zMapped.poster, zMapped.banner || zMapped.poster);
+              if (currentAnimeIdRef.current === id) {
+                setDisplayedPoster((p) => p || zMapped.poster);
+                setDisplayedBanner((b) => b || zMapped.banner || zMapped.poster);
+                setIsMediaResolving(false);
+                finishTopLoading();
+              }
+            }
+          }
+        })
+        .catch(() => {});
+
+      getZanixAnimeEpisodes(zanixIdHint, controller.signal)
+        .then((epsRes) => {
+          if (controller.signal.aborted || currentAnimeIdRef.current !== id) return;
+          if (epsRes?.success && Array.isArray(epsRes.episodes) && epsRes.episodes.length > 0) {
+            const epAnilistId = Number(epsRes.anilistId || 0) || null;
+            const mappedEps = mapZanixEpisodesToEpisodes(epsRes.episodes);
+            setEpisodes(mappedEps);
+            const hasAnySub = mappedEps.some((e) => e.hasSub);
+            const hasAnyDub = mappedEps.some((e) => e.hasDub);
+            if (hasAnySub || hasAnyDub) {
+              setAudioTracks((prevTracks) => {
+                if (prevTracks.length > 0) return prevTracks;
+                const zTracks: Array<{ label: string; audio: 'sub' | 'dub'; lang?: string }> = [];
+                if (hasAnySub) zTracks.push({ label: 'Japanese (SUB)', audio: 'sub' });
+                if (hasAnyDub) zTracks.push({ label: 'English (DUB)', audio: 'dub', lang: 'english' });
+                return zTracks;
+              });
+            }
+            triggerAnilistEnrich(epAnilistId);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (!isZanixRoute) {
+      api.animeInfo(id, activeHints || undefined).then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (currentAnimeIdRef.current !== id) {
+          return;
+        }
+        if (res) {
+          const lockedRes = mergeWithLockedAnimeIdentity(lockedIdentityRef.current, res);
+          const formattedAnime = {
+            ...lockedRes,
+            title: formatAnimeTitle(lockedRes.title, id),
+            ...(zanixIdHint ? { zanixId: zanixIdHint } : {}),
+            ...(isZanixPreferred ? { provider: 'zanix' } : {}),
+          };
+          setAnime(formattedAnime);
+
+          const targetPoster = formattedAnime.poster;
+          const targetBanner = formattedAnime.banner || formattedAnime.poster;
+          if (targetPoster || targetBanner) {
+            await preloadAnimeMedia(targetPoster, targetBanner);
+            if (currentAnimeIdRef.current === id) {
+              if (targetPoster) setDisplayedPoster(targetPoster);
+              if (targetBanner) setDisplayedBanner(targetBanner);
+              setIsMediaResolving(false);
+              finishTopLoading();
+            }
+          } else {
             setIsMediaResolving(false);
             finishTopLoading();
           }
-        } else {
-          setIsMediaResolving(false);
-          finishTopLoading();
         }
-      }
-    }).catch((err) => {
-      console.error("api.animeInfo failed:", err);
-      setIsMediaResolving(false);
-      finishTopLoading();
-    });
+      }).catch((err) => {
+        console.error("api.animeInfo failed:", err);
+        setIsMediaResolving(false);
+        finishTopLoading();
+      });
 
-    api.episodes(id, activeHints || undefined).then((res) => {
-      if (controller.signal.aborted) return;
-      if (currentAnimeIdRef.current !== id) {
-        console.log(`[API Race Avoided] Detail episodes callback for id=${id} ignored because current id is ${currentAnimeIdRef.current}`);
-        return;
-      }
-      if (res && res.length > 0) {
-        setEpisodes(res);
-      }
-    }).catch((err) => {
-      console.error("api.episodes failed:", err);
-    });
+      api.episodes(id, activeHints || undefined).then((res) => {
+        if (controller.signal.aborted) return;
+        if (currentAnimeIdRef.current !== id) {
+          return;
+        }
+        if (res && res.length > 0) {
+          setEpisodes((prevEps) => {
+            // Keep Zanix per-episode SUB/DUB metadata if already loaded
+            if (prevEps.some((e: any) => e.zanixEpisodeId)) return prevEps;
+            return res;
+          });
+        }
+      }).catch((err) => {
+        console.error("api.episodes failed:", err);
+      });
+    }
 
     setSeasons([]);
     setSeasonsLoading(true);
     const seasonsParams = buildAnimeIdentityQueryParams(activeHints);
     const seasonsQs = seasonsParams.toString();
-    fetch(`/api/emnex/anime/${encodeURIComponent(id)}/seasons${seasonsQs ? `?${seasonsQs}` : ''}`, { signal: controller.signal })
-      .then((r) => (r.ok ? r.json().catch(() => null) : null))
-      .then((json) => {
-        if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
-          setSeasons(Array.isArray(json?.data) ? json.data : []);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setSeasonsLoading(false);
-      });
+    if (!isZanixRoute) {
+      fetch(`/api/emnex/anime/${encodeURIComponent(id)}/seasons${seasonsQs ? `?${seasonsQs}` : ''}`, { signal: controller.signal })
+        .then((r) => (r.ok ? r.json().catch(() => null) : null))
+        .then((json) => {
+          if (!controller.signal.aborted && currentAnimeIdRef.current === id) {
+            setSeasons(Array.isArray(json?.data) ? json.data : []);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!controller.signal.aborted) setSeasonsLoading(false);
+        });
+    } else {
+      setSeasonsLoading(false);
+    }
 
     return () => {
       controller.abort();
       clearTimeout(fallbackTimer);
       finishTopLoading();
     };
-  }, [id, identityHints]);
+  }, [id, identityHints, zanixIdHint, isZanixRoute, isZanixPreferred]);
 
   if (!anime) {
     return (
@@ -540,13 +700,18 @@ export function Detail() {
               {/* Action buttons: Watch Now full width, Add to List + More Seasons in 2 columns */}
               <div className="flex flex-col gap-2.5 w-full pt-1">
                 {(() => {
-                  const watchRoute = buildAnimeWatchRoute(anime, { ep: anime.type === 'Trailer' ? 1 : undefined, id: anime.id || id });
+                  const watchRoute = buildAnimeWatchRoute(anime, {
+                    ep: anime.type === 'Trailer' ? 1 : undefined,
+                    id: anime.id || id,
+                    provider: isZanixPreferred ? 'zanix' : undefined,
+                    zanixId: anime.zanixId || zanixIdHint || undefined,
+                  });
                   return (
                     <Link
                       to={watchRoute.to}
                       state={watchRoute.state}
-                      onMouseEnter={() => prefetchAnime(anime.id)}
-                      onTouchStart={() => prefetchAnime(anime.id)}
+                      onMouseEnter={() => { if (!isZanixRoute) prefetchAnime(anime.id); }}
+                      onTouchStart={() => { if (!isZanixRoute) prefetchAnime(anime.id); }}
                       className="flex items-center justify-center gap-2 bg-primary hover:bg-[#00cce0] text-black w-full py-3 rounded-xl font-black text-xs md:text-sm transition-all active:scale-[0.98] shadow-[0_0_20px_rgba(0,229,255,0.4)] uppercase tracking-wider"
                     >
                       <Play size={16} fill="currentColor" /> {anime.type === 'Trailer' ? 'Play Trailer' : 'Watch Now'}
@@ -596,18 +761,26 @@ export function Detail() {
           <span className="flex items-center gap-1 text-yellow-400 bg-yellow-400/10 border border-yellow-400/30 px-2.5 py-1.5 rounded-lg">
             <Star size={12} fill="currentColor" /> {anime.rating || '8.5'}
           </span>
-          <span className="bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-lg text-gray-200">{anime.type || 'TV'}</span>
-          {String(anime.type || anime.format || '').toUpperCase() === 'MOVIE' || anime.categories?.['movies'] || anime.categories?.['movie'] ? (
+          <span className="bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-lg text-gray-200">
+            {formatDisplayLabel(anime.format || anime.type)}
+          </span>
+          {normalizeAnimeFormat(anime.format || anime.type) === 'MOVIE' || anime.categories?.['movies'] || anime.categories?.['movie'] ? (
             <span className="bg-blue-500/10 border border-blue-500/30 px-2.5 py-1.5 rounded-lg text-cyan-300">Full Movie</span>
+          ) : normalizeAnimeFormat(anime.format || anime.type) === 'MUSIC' && (episodes.length <= 1 || Number(anime.episodes || 0) <= 1) ? (
+            <span className="bg-purple-500/10 border border-purple-500/30 px-2.5 py-1.5 rounded-lg text-purple-300">Music Video</span>
           ) : (
-            <span className="bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-lg text-gray-200">{anime.episodes || 12} Eps</span>
+            <span className="bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-lg text-gray-200">
+              {episodes.length > 0 ? `${episodes.length} ${episodes.length === 1 ? 'Ep' : 'Eps'}` : anime.episodes ? `${anime.episodes} ${Number(anime.episodes) === 1 ? 'Ep' : 'Eps'}` : 'TBA'}
+            </span>
           )}
           {audioTracks.map((track) => {
             const trackRoute = buildAnimeWatchRoute(anime, {
-              ep: anime.type === 'Trailer' ? 1 : 1,
+              ep: 1,
               id: anime.id || id,
               audio: track.audio,
               lang: track.lang,
+              provider: isZanixPreferred ? 'zanix' : undefined,
+              zanixId: anime.zanixId || zanixIdHint || undefined,
             });
             const isHindiOrMulti = track.lang === 'hindi' || track.lang === 'multi';
             return (
@@ -620,7 +793,7 @@ export function Detail() {
                     ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20'
                     : isHindiOrMulti
                     ? 'bg-amber-500/15 border-amber-400/40 text-amber-300 hover:bg-amber-500/25'
-                    : 'bg-blue-500/15 border-blue-400/35 text-blue-300 hover:bg-blue-500/25'
+                    : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300 hover:bg-emerald-500/25'
                 }`}
               >
                 <Volume2 size={11} />
@@ -653,7 +826,11 @@ export function Detail() {
                   : 'text-gray-400 border-transparent hover:text-white'
               }`}
             >
-              {tab === 'seasons' && seasons.length > 0 ? `seasons (${seasons.length})` : tab}
+              {tab === 'seasons' && seasons.length > 0
+                ? `seasons (${seasons.length})`
+                : tab === 'episodes' && (normalizeAnimeFormat(anime.format || anime.type) === 'MOVIE' || anime.categories?.['movies'] || anime.categories?.['movie'])
+                ? 'watch movie'
+                : tab}
             </button>
           ))}
         </div>
@@ -690,7 +867,7 @@ export function Detail() {
                   </div>
                   <div>
                     <span className="text-gray-500 text-[10px] uppercase font-bold tracking-wider">Format</span>
-                    <p className="text-xs font-bold text-primary">{anime.type || anime.format || 'TV Series'}</p>
+                    <p className="text-xs font-bold text-primary">{formatDisplayLabel(anime.format || anime.type)}</p>
                   </div>
                   <div>
                     <span className="text-gray-500 text-[10px] uppercase font-bold tracking-wider">Duration</span>
@@ -728,10 +905,16 @@ export function Detail() {
                     : `Episodes List (${episodes.length})`}
                 </h3>
               </div>
-              {String(anime.type || anime.format || '').toUpperCase() === 'MOVIE' || anime.categories?.['movies'] || anime.categories?.['movie'] ? (
+              {normalizeAnimeFormat(anime.format || anime.type) === 'MOVIE' || anime.categories?.['movies'] || anime.categories?.['movie'] ? (
                 <div className="py-6 flex justify-start">
                   {(() => {
-                    const watchRoute = buildAnimeWatchRoute(anime, { ep: 1, id: anime.id || id });
+                    const watchRoute = buildAnimeWatchRoute(anime, {
+                      ep: 1,
+                      id: anime.id || id,
+                      provider: isZanixPreferred ? 'zanix' : undefined,
+                      zanixId: anime.zanixId || zanixIdHint || undefined,
+                      zanixEpId: episodes[0]?.zanixEpisodeId || undefined,
+                    });
                     return (
                       <Link
                         to={watchRoute.to}
@@ -751,18 +934,33 @@ export function Detail() {
               ) : (
                 <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2.5">
                   {episodes.map((ep: any) => {
-                    const watchRoute = buildAnimeWatchRoute(anime, { ep: ep.number, id: anime.id || id });
+                    const watchRoute = buildAnimeWatchRoute(anime, {
+                      ep: ep.number,
+                      id: anime.id || id,
+                      provider: isZanixPreferred ? 'zanix' : undefined,
+                      zanixId: anime.zanixId || zanixIdHint || undefined,
+                      zanixEpId: ep.zanixEpisodeId || undefined,
+                    });
                     const targetTo = ep.slug ? `${watchRoute.to}&slug=${encodeURIComponent(ep.slug)}` : watchRoute.to;
+                    const showTrackBadges = ep.hasSub !== undefined || ep.hasDub !== undefined;
                     return (
                       <Link
                         key={ep.id}
                         to={targetTo}
                         state={watchRoute.state}
-                        onMouseEnter={() => prefetchAnime(anime.id, ep.number)}
-                        onTouchStart={() => prefetchAnime(anime.id, ep.number)}
-                        className="bg-[#0a0d14]/50 border border-white/5 hover:border-primary/50 text-gray-300 hover:text-primary py-2.5 rounded-xl flex items-center justify-center text-xs font-black transition-all hover:scale-105 active:scale-95 shadow-sm"
+                        onMouseEnter={() => { if (!isZanixRoute) prefetchAnime(anime.id, ep.number); }}
+                        onTouchStart={() => { if (!isZanixRoute) prefetchAnime(anime.id, ep.number); }}
+                        title={ep.title || `Episode ${ep.number}`}
+                        className="bg-[#0a0d14]/50 border border-white/5 hover:border-primary/50 text-gray-300 hover:text-primary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-xs font-black transition-all hover:scale-105 active:scale-95 shadow-sm"
                       >
-                        EP {ep.number}
+                        <span>EP {ep.number}</span>
+                        {showTrackBadges && (
+                          <span className="flex items-center gap-1 text-[8px] font-extrabold uppercase tracking-wider">
+                            {ep.hasSub && <span className="text-cyan-300/90">SUB</span>}
+                            {ep.hasSub && ep.hasDub && <span className="text-zinc-600">·</span>}
+                            {ep.hasDub && <span className="text-emerald-400/90">DUB</span>}
+                          </span>
+                        )}
                       </Link>
                     );
                   })}

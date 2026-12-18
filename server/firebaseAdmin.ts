@@ -1,6 +1,6 @@
 import { type App, applicationDefault, cert, getApps, initializeApp, type ServiceAccount } from 'firebase-admin/app';
 import { type Auth, type DecodedIdToken, getAuth } from 'firebase-admin/auth';
-import { probeVpsAgentReadOnly } from './routes/vpsProxy.ts';
+import { fetchGatewayReadOnlyMetrics, getVpsGatewayConfig } from './vps/gatewayClient.ts';
 
 export const EXPECTED_FIREBASE_PROJECT_ID = 'anova-admin-36f48';
 export const REQUIRED_SUPER_ADMIN_UID = 'FaEfALYpbKc8pjzBv1hdhiixHb22';
@@ -323,15 +323,8 @@ export function getFirebaseAdminStatus() {
     (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
       (process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 || '').trim()
   );
-  const vpsUrl = (process.env.VPS_AGENT_URL || '').trim();
-  const vpsSecret = (process.env.VPS_AGENT_SECRET || '').trim();
-  const vpsAgentConfigured = Boolean(
-    vpsUrl &&
-      vpsSecret &&
-      (vpsUrl.startsWith('https://') ||
-        vpsUrl.startsWith('http://127.0.0.1') ||
-        vpsUrl.startsWith('http://localhost'))
-  );
+  const vpsGw = getVpsGatewayConfig();
+  const vpsAgentConfigured = vpsGw.configured;
 
   return {
     configured,
@@ -352,25 +345,36 @@ export function getFirebaseAdminStatus() {
 
 export async function getFirebaseAdminStatusAsync() {
   const base = getFirebaseAdminStatus();
-  const [superAdminAccount, vpsProbe] = await Promise.all([
+  const gwCfg = getVpsGatewayConfig();
+  const [superAdminAccount, gwMetrics] = await Promise.all([
     verifySuperAdminAccountIntegrity(false),
-    probeVpsAgentReadOnly(false),
+    gwCfg.configured ? fetchGatewayReadOnlyMetrics() : Promise.resolve(null),
   ]);
-  const vpsVerified = Boolean(
-    base.configured && vpsProbe.configured && vpsProbe.healthOk && vpsProbe.metricsOk
-  );
+  const healthOk = Boolean(gwMetrics?.identity.ok);
+  const metricsOk = Boolean(gwMetrics?.ok && gwMetrics?.identity.hasMetricsReadScope);
+  const vpsVerified = Boolean(base.configured && gwCfg.configured && healthOk && metricsOk);
   return {
     ...base,
     vpsManagerEnabled: vpsVerified,
     vpsProbe: {
-      healthOk: vpsProbe.healthOk,
-      healthStatus: vpsProbe.healthStatus,
-      metricsOk: vpsProbe.metricsOk,
-      metricsStatus: vpsProbe.metricsStatus,
-      isTemporaryQuickTunnel: vpsProbe.isTemporaryQuickTunnel,
-      readOnly: vpsProbe.readOnly,
-      checkedAt: vpsProbe.checkedAt,
-      error: vpsProbe.error,
+      gatewayUrlConfigured: gwCfg.gatewayUrlConfigured,
+      clientTokenConfigured: gwCfg.clientTokenConfigured,
+      missingSecrets: gwCfg.missingSecrets,
+      healthOk,
+      healthStatus: gwMetrics?.identity.httpStatus ?? null,
+      metricsOk,
+      metricsStatus: gwMetrics?.httpStatus ?? null,
+      isTemporaryQuickTunnel: gwCfg.isTemporaryQuickTunnel,
+      readOnly: true,
+      checkedAt: gwMetrics?.checkedAt ?? new Date().toISOString(),
+      error: gwCfg.configured
+        ? gwMetrics?.ok
+          ? null
+          : gwMetrics?.error || 'AnOvA Core Gateway verification failed.'
+        : gwCfg.urlError ||
+          `Server configuration error: missing required server-side secret(s): ${
+            gwCfg.missingSecrets.join(' and ') || 'VPS_GATEWAY_URL and VPS_GATEWAY_CLIENT_TOKEN'
+          }.`,
     },
     superAdminAccount,
   };
